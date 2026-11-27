@@ -86,9 +86,11 @@ async function proxyApi(req, res, url) {
         status: response.status,
         error: safeError,
         retryAfter: response.headers.get("retry-after") || "",
+        contentType: response.headers.get("content-type") || "",
         server: response.headers.get("server") || "",
         via: response.headers.get("via") || "",
-        requestId: response.headers.get("x-request-id") || response.headers.get("cf-ray") || ""
+        requestId: response.headers.get("x-request-id") || response.headers.get("cf-ray") || "",
+        bodyHint: responseBody.toString("utf8").replace(/<[^>]*>/g, " ").replace(/\\s+/g, " ").replace(/[^\\x20-\\x7E]/g, "").slice(0, 180)
       }));
     }
     res.writeHead(response.status, responseHeaders);
