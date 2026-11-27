@@ -174,7 +174,7 @@ async function registerBotCommands(){
       await tg("setMyShortDescription",{short_description:"Премиальный симулятор автомобильного флипа"});
       await tg("setMyDescription",{description:"AUTOFLIP — автономный симулятор автомобильного бизнеса. Покупай автомобили, торгуйся, ремонтируй, управляй гаражом, работай с номерами и развивай свой капитал. Играть можно сразу, без подключения и без участия администратора."});
       await tg("setMyCommands",{commands,scope:{type:"all_private_chats"}});
-      await tg("setChatMenuButton",{menu_button:{type:"web_app",text:"Открыть AUTOFLIP",web_app:{url:"https://autoflip-e2e-web-test.onrender.com/app"}}});
+      await tg("setChatMenuButton",{menu_button:{type:"web_app",text:"Открыть AUTOFLIP",web_app:{url:"https://autoflip-web-api-test.onrender.com/app"}}});
       console.log("Telegram profile, commands and Mini App menu button registered: AUTOFLIP");
       return true;
     }catch(e){
@@ -210,7 +210,7 @@ async function handleMessage(m){
     });
   }
   if(command==="/start"||command==="/game"||command==="/perekup"){
-    await tg("sendMessage",{chat_id:chat,text:"🎮 КНОПКИ УПРАВЛЕНИЯ AUTOFLIP\nВыбирай раздел кнопками внизу. Вводить команды вручную не нужно.",reply_markup:{inline_keyboard:[[{text:"🎮 Открыть AUTOFLIP",web_app:{url:"https://autoflip-e2e-web-test.onrender.com/app"}}]],keyboard:[[{text:"🎮 Открыть AUTOFLIP",web_app:{url:"https://autoflip-e2e-web-test.onrender.com/app"}}],[{text:"🚗 Рынок"},{text:"🌐 Общий рынок"}],[{text:"🚘 Мои объявления"}],[{text:"🏠 Гараж"}],[{text:"📅 Сегодня"},{text:"📋 Контракты"}],[{text:"🔢 Номера"},{text:"📊 Статистика"}],[{text:"🏦 Банк"},{text:"🏆 Рейтинг игроков"}],[{text:"📦 Контейнеры"}],[{text:"⚔️ Сражения"}],[{text:"🏁 Уличные дуэли"}],[{text:"🏆 Чемпионат"}],[{text:"🏠 Главное меню"}]],resize_keyboard:true,is_persistent:true}});
+    await tg("sendMessage",{chat_id:chat,text:"🎮 КНОПКИ УПРАВЛЕНИЯ AUTOFLIP\nВыбирай раздел кнопками внизу. Вводить команды вручную не нужно.",reply_markup:{inline_keyboard:[[{text:"🎮 Открыть AUTOFLIP",web_app:{url:"https://autoflip-web-api-test.onrender.com/app"}}]],keyboard:[[{text:"🎮 Открыть AUTOFLIP",web_app:{url:"https://autoflip-web-api-test.onrender.com/app"}}],[{text:"🚗 Рынок"},{text:"🌐 Общий рынок"}],[{text:"🚘 Мои объявления"}],[{text:"🏠 Гараж"}],[{text:"📅 Сегодня"},{text:"📋 Контракты"}],[{text:"🔢 Номера"},{text:"📊 Статистика"}],[{text:"🏦 Банк"},{text:"🏆 Рейтинг игроков"}],[{text:"📦 Контейнеры"}],[{text:"⚔️ Сражения"}],[{text:"🏁 Уличные дуэли"}],[{text:"🏆 Чемпионат"}],[{text:"🏠 Главное меню"}]],resize_keyboard:true,is_persistent:true}});
     return autonomousGame.handleText(chat,"/perekup",m.from?.first_name||"Перекуп",(c,t,extra)=>send(c,t,extra));
   }
   return autonomousGame.handleText(chat,text,m.from?.first_name||"Перекуп",(c,t,extra)=>send(c,t,extra));
