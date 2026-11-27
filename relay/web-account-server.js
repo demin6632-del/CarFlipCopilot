@@ -101,6 +101,9 @@ async function start() {
 
   server.listen(port, "0.0.0.0", () => {
     console.log("AUTOFLIP web account API listening on port " + port);
+    const discovery = String(process.env.RENDER_DISCOVERY_SERVICE || "");
+    if (discovery) console.log("AUTOFLIP private network discovery hostname: " + discovery);
+    else console.log("AUTOFLIP private network discovery hostname is not provided");
   });
 
   let shuttingDown = false;
