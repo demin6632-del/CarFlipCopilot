@@ -73,8 +73,26 @@ async function proxyApi(req, res, url) {
       ? response.headers.getSetCookie()
       : [response.headers.get("set-cookie")].filter(Boolean);
     if (cookies.length) responseHeaders["set-cookie"] = cookies;
+    const responseBody = Buffer.from(await response.arrayBuffer());
+    if (response.status >= 400) {
+      let safeError = "";
+      try {
+        const parsed = JSON.parse(responseBody.toString("utf8"));
+        safeError = typeof parsed.error === "string" ? parsed.error.slice(0, 100) : "";
+      } catch (_) {}
+      console.warn("AUTOFLIP TEST API UPSTREAM", JSON.stringify({
+        targetHost: new URL(API_ORIGIN).host,
+        path: url.pathname,
+        status: response.status,
+        error: safeError,
+        retryAfter: response.headers.get("retry-after") || "",
+        server: response.headers.get("server") || "",
+        via: response.headers.get("via") || "",
+        requestId: response.headers.get("x-request-id") || response.headers.get("cf-ray") || ""
+      }));
+    }
     res.writeHead(response.status, responseHeaders);
-    res.end(Buffer.from(await response.arrayBuffer()));
+    res.end(responseBody);
   } catch (error) {
     console.error("Test API proxy failed:", {
       name: error && error.name,
