@@ -1,7 +1,65 @@
 "use strict";
 
 const http = require("node:http");
+const fs = require("node:fs");
+const path = require("node:path");
 const { Pool } = require("pg");
+
+const WEB_ROOT = path.resolve(__dirname, "../web");
+const WEB_MIME = {
+  ".html": "text/html; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".ico": "image/x-icon",
+  ".woff2": "font/woff2"
+};
+
+async function serveWebAsset(req, res, pathname) {
+  if (req.method !== "GET" && req.method !== "HEAD") {
+    res.writeHead(405, { "allow": "GET, HEAD", "cache-control": "no-store" });
+    res.end("Method not allowed.");
+    return;
+  }
+  let decoded;
+  try { decoded = decodeURIComponent(pathname); }
+  catch (_) {
+    res.writeHead(400, { "cache-control": "no-store" });
+    res.end("Bad request.");
+    return;
+  }
+  if (decoded === "/") decoded = "/index.html";
+  if (decoded === "/app" || decoded === "/app/") decoded = "/app.html";
+  const filePath = path.resolve(WEB_ROOT, "." + decoded);
+  if (filePath !== WEB_ROOT && !filePath.startsWith(WEB_ROOT + path.sep)) {
+    res.writeHead(404, { "cache-control": "no-store" });
+    res.end("Not found.");
+    return;
+  }
+  try {
+    const stat = await fs.promises.stat(filePath);
+    if (!stat.isFile()) throw new Error("NOT_FILE");
+    const data = await fs.promises.readFile(filePath);
+    const ext = path.extname(filePath).toLowerCase();
+    res.writeHead(200, {
+      "content-type": WEB_MIME[ext] || "application/octet-stream",
+      "content-length": data.length,
+      "cache-control": ext === ".html" || path.basename(filePath) === "account-link.js" ? "no-store" : "public, max-age=300",
+      "x-content-type-options": "nosniff",
+      "referrer-policy": "strict-origin-when-cross-origin",
+      "x-frame-options": "SAMEORIGIN"
+    });
+    res.end(req.method === "HEAD" ? undefined : data);
+  } catch (_) {
+    res.writeHead(404, { "cache-control": "no-store", "x-content-type-options": "nosniff" });
+    res.end("Not found.");
+  }
+}
 const { createWebAccountApi } = require("./web-account-api");
 
 function json(res, status, payload) {
@@ -60,13 +118,18 @@ function createWebAccountServer(options = {}) {
       return;
     }
 
-    try {
-      const handled = await handleAccount(req, res);
-      if (!handled && !res.writableEnded) json(res, 404, { error: "NOT_FOUND" });
-    } catch (error) {
-      if (typeof options.onError === "function") options.onError(error);
-      if (!res.writableEnded) json(res, 500, { error: "INTERNAL_ERROR" });
+    if (path === "/api/web" || path.startsWith("/api/web/")) {
+      try {
+        const handled = await handleAccount(req, res);
+        if (!handled && !res.writableEnded) json(res, 404, { error: "NOT_FOUND" });
+      } catch (error) {
+        if (typeof options.onError === "function") options.onError(error);
+        if (!res.writableEnded) json(res, 500, { error: "INTERNAL_ERROR" });
+      }
+      return;
     }
+
+    await serveWebAsset(req, res, path);
   });
 
   server.requestTimeout = 15_000;
