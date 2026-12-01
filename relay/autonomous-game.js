@@ -979,7 +979,7 @@ function streetDuelText(duel,chat){
   if(!duel)return "🏁 УЛИЧНЫЕ ДУЭЛИ\n\nПока нет открытых вызовов. Создай вызов из своего гаража и дождись соперника.";
   if(duel.status==="open"){
     const own=String(duel.challenger_chat_id)===String(chat);
-    return ["🏁 УЛИЧНЫЙ ВЫЗОВ №"+duel.id,"","👤 Вызов: "+duel.challenger_name,"🚘 Автомобиль: "+duel.challenger_car.model,"🔢 Госномер: "+(duel.challenger_car?.plate||"не указан"),"⚡ Мощность: "+duel.challenger_power+" ед.","🎮 Бесплатная дуэль · без ставок и денежных выплат","","⏳ "+(own?"Ожидаем соперника.":"Прими вызов своим лучшим автомобилем.")].join("\n");
+    return ["🏁 УЛИЧНЫЙ ВЫЗОВ №"+duel.id,"","👤 Вызов: "+duel.challenger_name,"🚘 Автомобиль: "+duel.challenger_car.model,"🔢 Госномер: "+(duel.challenger_car?.plate||"не указан"),"⚡ Мощность: "+duel.challenger_power+" ед.",(Number(duel.stake)>0?"⚠️ Старый платный вызов · взнос будет возвращён при отмене":"🎮 Бесплатная дуэль · без ставок и денежных выплат"),"","⏳ "+(own?"Ожидаем соперника.":"Прими вызов своим лучшим автомобилем.")].join("\n");
   }
   if(duel.status==="cancelled")return "🏁 ВЫЗОВ №"+duel.id+" ОТМЕНЁН\n\nСтарый взнос возвращён создателю, если он был.";
   const r=duel.result||{};
@@ -1025,7 +1025,7 @@ async function cancelStreetDuel(chat,duelId){
     const pr=await client.query("SELECT state FROM autonomous_game_state WHERE chat_id=$1 FOR UPDATE",[String(chat)]);
     if(!pr.rowCount){await client.query("ROLLBACK");return {ok:false,reason:"no_profile"};}
     const state=pr.rows[0].state;
-    addTx(state,"street_duel_refund",Number(duel.stake),"Возврат ставки за отмену дуэли №"+duel.id);
+    if(Number(duel.stake)>0)addTx(state,"street_duel_refund",Number(duel.stake),"Возврат ставки за отмену дуэли №"+duel.id);
     await client.query("UPDATE autonomous_game_state SET state=$2::jsonb,updated_at=now() WHERE chat_id=$1",[String(chat),JSON.stringify(state)]);
     const upd=await client.query("UPDATE autonomous_street_duels SET status='cancelled',result=$2::jsonb,finished_at=now() WHERE id=$1 RETURNING *",[duel.id,JSON.stringify({winnerName:"Вызов отменён",payout:Number(duel.stake),fee:0})]);
     await client.query("COMMIT");return {ok:true,duel:upd.rows[0]};
