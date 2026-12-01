@@ -1532,7 +1532,7 @@ async function streetDuelChampionshipText(chat){
   lines.push("Участников сезона: "+rows.length);
   return "🏆 ЧЕМПИОНАТ AUTOFLIP\nСезон: "+month+"\n\n"+lines.join("\n");
 }
-async function handleText(chat,text,firstName,sendFn) {
+async function handleText(chat,text,firstName,sendFn,updateContext) {
   const raw=String(text||"").trim();
   if(raw!=="/perekup" && raw!=="🎮 Автономная игра" && raw!=="🚗 Симулятор Перекупа") {
     const pendingState = await load(chat, firstName);
@@ -1592,7 +1592,7 @@ async function handleText(chat,text,firstName,sendFn) {
           const r=negotiatePurchase(s,pending.carId,offer);
           if(r.ok)s.pendingPurchase={...s.pendingPurchase,...r,offer,awaitingOffer:false};
           return r;
-        });
+        }, undefined, updateContext);
         if(!run || !run.result || run.result.duplicate){
           await sendFn(chat,"⚠️ Торг уже обрабатывается или устарел. Открой «Осмотр» и попробуй ещё раз.",{reply_markup:{inline_keyboard:[[{text:"⬅️ Осмотр",callback_data:"ag:inspect:"+pending.carId}]]}});
           return true;
