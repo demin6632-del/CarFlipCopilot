@@ -42,6 +42,7 @@ async function ensureAccountLinkSchema(pool) {
 
 async function createLinkChallenge(pool, telegramUserId, options = {}) {
   if (!validTelegramId(telegramUserId)) return { ok: false, reason: "INVALID_TELEGRAM_USER" };
+  await ensureAccountLinkSchema(pool);
   const ttlSeconds = Number.isInteger(options.ttlSeconds) && options.ttlSeconds >= 60 && options.ttlSeconds <= 600
     ? options.ttlSeconds : CHALLENGE_TTL_SECONDS;
   const code = crypto.randomBytes(24).toString("base64url");
