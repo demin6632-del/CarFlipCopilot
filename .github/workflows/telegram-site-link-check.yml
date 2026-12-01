@@ -1,0 +1,33 @@
+name: AUTOFLIP Telegram website-link checks
+
+on:
+  pull_request:
+    paths:
+      - "relay/telegram-site-link.js"
+      - "relay/telegram-site-link.test.js"
+      - "relay/telegram-bot.js"
+      - ".github/workflows/telegram-site-link-check.yml"
+  push:
+    branches:
+      - "feature/autoflip-web-shell"
+    paths:
+      - "relay/telegram-site-link.js"
+      - "relay/telegram-site-link.test.js"
+      - "relay/telegram-bot.js"
+      - ".github/workflows/telegram-site-link-check.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  website-link:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Test HTTPS URL validation and Mini App button
+        run: node --test relay/telegram-site-link.test.js
+      - name: Syntax-check Telegram bot entrypoint
+        run: node --check relay/telegram-bot.js
