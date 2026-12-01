@@ -92,7 +92,7 @@ test("rolls back journal and game mutation when handler fails", async () => {
   const events = [];
   const client = {
     query: async sql => {
-      events.push(sql.trim().split(/\\s+/).slice(0, 3).join(" "));
+      events.push(sql.trim());
       if (/INSERT INTO telegram_update_journal/.test(sql)) return { rowCount: 1 };
       return { rowCount: 1 };
     },
@@ -111,7 +111,7 @@ test("duplicate update skips game handler and rolls back read transaction", asyn
   const events = [];
   const client = {
     query: async sql => {
-      events.push(sql.trim().split(/\\s+/).slice(0, 3).join(" "));
+      events.push(sql.trim());
       if (/INSERT INTO telegram_update_journal/.test(sql)) return { rowCount: 0 };
       return { rowCount: 1 };
     },
