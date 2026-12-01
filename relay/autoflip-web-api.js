@@ -129,7 +129,8 @@ async function ensureWebApiSchema(pool) {
 function createAutoflipWebApiServer(options = {}) {
   const pool = options.pool;
   const botToken = options.botToken || "";
-  const botUsername = String(options.botUsername || process.env.GAME_BOT_USERNAME || "autoflip_test_bot").replace(/^@/, "").trim();
+  const configuredBotUsername = String(options.botUsername || process.env.GAME_BOT_USERNAME || "autoflip_test_bot").replace(/^@/, "").trim();
+  const botUsername = /^[A-Za-z0-9_]{5,32}$/.test(configuredBotUsername) ? configuredBotUsername : "autoflip_test_bot";
   const allowedOrigins = new Set((options.allowedOrigins || []).filter((x) => typeof x === "string" && x.length > 0));
   const nowSeconds = options.nowSeconds || (() => Math.floor(Date.now() / 1000));
   const rateLimits = new Map();
@@ -203,6 +204,8 @@ function createAutoflipWebApiServer(options = {}) {
             ok: true,
             linked: false,
             challenge: { code: challenge.code, expiresInSeconds: challenge.expiresInSeconds },
+            botUsername,
+            botUrl: "https://t.me/" + botUsername,
             instructions: "Открой личный чат с @" + botUsername + " и отправь команду /link КОД. Затем вернись сюда и повтори вход."
           });
         }
