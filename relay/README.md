@@ -21,3 +21,20 @@ Set `AUTOFLIP_WEB_URL` to the published HTTPS website URL in the Telegram bot se
 - If the variable is missing or invalid, the bot does not create a broken or insecure link.
 - The website is opened inside Telegram. This is navigation only: it does not yet authenticate the player or expose game data.
 - Never put `TELEGRAM_BOT_TOKEN`, `COPILOT_TOKEN`, or database credentials in the website frontend.
+
+
+## AUTOFLIP website + account API (separate service)
+
+A dedicated entrypoint now serves the static website and its same-origin API together:
+
+- Start command: `npm run start:web` (working directory: `relay`).
+- Required environment: `DATABASE_URL`, `TELEGRAM_BOT_TOKEN`, `AUTOFLIP_WEB_ALLOWED_ORIGINS`.
+- `AUTOFLIP_WEB_ALLOWED_ORIGINS` is a comma-separated exact-origin allowlist, e.g. `https://your-site.example`; do not use wildcards.
+- `GET /` and website assets are served from the repository's `web/` directory.
+- `POST /api/auth/telegram` verifies Telegram Mini App `initData`. If no account mapping exists, it issues a short-lived link challenge; after the user sends `/link CODE` to the bot, the same endpoint can establish a session.
+- `GET /api/me` reads the existing `autonomous_game_state` row through the confirmed private-chat mapping. It does not call game `load()` or mutate player state.
+- Session IDs are random, stored as SHA-256 hashes, and sent only in Secure, HttpOnly, SameSite=Lax cookies. Sessions expire after seven days.
+- Profile responses contain an allowlist DTO only (player summary and garage count), not the raw JSONB, chat IDs, ledger, or vehicle registry.
+- This API must be deployed as its own Render web service. Do not replace the live Telegram bot's start command or attach this service to production until a separate preview database and deployment are approved.
+
+The website and API are served from one origin to avoid cross-origin cookie requirements. The frontend only starts login inside Telegram Mini App. A successful account link is not proof that the site is deployed; it requires this separate API service and its environment configuration.
