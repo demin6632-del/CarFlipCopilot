@@ -1368,7 +1368,7 @@ async function streetDuelChampionshipText(chat){
   const lines=rows.slice(0,10).map(r=>
     (r.place<=3?["🥇","🥈","🥉"][Number(r.place)-1]:String(r.place)+".")+" "+String(r.name||"Перекуп").slice(0,22)+
     "\\n   🏁 "+r.wins+" побед · "+r.losses+" поражений · "+r.draws+" ничьих"+
-    "\\n   ⭐ "+r.points+" очков
+    "\\n   ⭐ "+r.points+" очков"
   );
   const own=rows.find(r=>String(r.chat_id)===String(chat));
   lines.push("");
