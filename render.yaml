@@ -46,3 +46,19 @@ services:
         value: m0dsbeamngbot
       - key: BRIDGE_PORT
         value: "10000"
+
+  - type: web
+    name: autoflip-web-api
+    runtime: node
+    rootDir: relay
+    buildCommand: npm install
+    startCommand: npm run start:web
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: AUTOFLIP_WEB_ALLOWED_ORIGINS
+        sync: false
