@@ -1,0 +1,28 @@
+name: AUTOFLIP Cloudflare Worker Check
+
+on:
+  pull_request:
+    paths:
+      - "cloudflare/autoflip-telegram-worker/**"
+      - ".github/workflows/autoflip-cloudflare-worker-check.yml"
+  push:
+    branches:
+      - "feature/autoflip-cloudflare-webhook"
+    paths:
+      - "cloudflare/autoflip-telegram-worker/**"
+      - ".github/workflows/autoflip-cloudflare-worker-check.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  worker-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run Cloudflare Worker unit tests
+        working-directory: cloudflare/autoflip-telegram-worker
+        run: npm test
