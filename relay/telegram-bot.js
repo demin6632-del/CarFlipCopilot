@@ -211,9 +211,9 @@ async function handleMessage(m, updateContext){
   }
   if(command==="/start"||command==="/game"||command==="/perekup"){
     await tg("sendMessage",{chat_id:chat,text:"🎮 КНОПКИ УПРАВЛЕНИЯ AUTOFLIP\nВыбирай раздел кнопками внизу. Вводить команды вручную не нужно.",reply_markup:{inline_keyboard:[[{text:"🎮 Открыть AUTOFLIP",web_app:{url:"https://autoflip-web-api-test.onrender.com/app"}}]],keyboard:[[{text:"🎮 Открыть AUTOFLIP",web_app:{url:"https://autoflip-web-api-test.onrender.com/app"}}],[{text:"🚗 Рынок"},{text:"🌐 Общий рынок"}],[{text:"🚘 Мои объявления"}],[{text:"🏠 Гараж"}],[{text:"📅 Сегодня"},{text:"📋 Контракты"}],[{text:"🔢 Номера"},{text:"📊 Статистика"}],[{text:"🏦 Банк"},{text:"🏆 Рейтинг игроков"}],[{text:"📦 Контейнеры"}],[{text:"⚔️ Сражения"}],[{text:"🏁 Уличные дуэли"}],[{text:"🏆 Чемпионат"}],[{text:"🏠 Главное меню"}]],resize_keyboard:true,is_persistent:true}});
-    return autonomousGame.handleText(chat,"/perekup",m.from?.first_name||"Перекуп",(c,t,extra)=>send(c,t,extra));
+    return autonomousGame.handleText(chat,"/perekup",m.from?.first_name||"Перекуп",(c,t,extra)=>send(c,t,extra),updateContext);
   }
-  return autonomousGame.handleText(chat,text,m.from?.first_name||"Перекуп",(c,t,extra)=>send(c,t,extra));
+  return autonomousGame.handleText(chat,text,m.from?.first_name||"Перекуп",(c,t,extra)=>send(c,t,extra),updateContext);
 }
 async function handleCallback(q, acknowledged=false, updateContext){
   const chat=q?.message?.chat?.id,data=String(q?.data||"");if(chat==null)return;
