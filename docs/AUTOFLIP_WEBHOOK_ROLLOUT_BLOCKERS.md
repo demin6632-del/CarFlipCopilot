@@ -70,3 +70,12 @@ The webhook backend remains **not implemented and not deployable** until the abo
 - Marketplace cancellation, marketplace listing creation from text, container battles, street duels, and other service-owned transactions still bypass this `withState()` boundary.
 - Callback response messages are still sent after the game transaction, not through the outbox. A process crash after commit but before send can leave the player without a response; retrying the same update is then deduplicated and will not automatically recreate that response.
 - Do not enable webhook mode based on this partial coverage. Next work must wire the update context from the Telegram dispatcher and route all remaining state-changing paths plus outbound messages through transaction-aware services/outbox.
+
+
+## Telegram dispatcher context plumbing (2026-12-01)
+
+- `telegram-bot.js` can now optionally construct `{ botKey, updateId, updateKind }` from the incoming Telegram update and pass it to the game callback handler.
+- This is strictly opt-in: set `TELEGRAM_UPDATE_JOURNAL_ENABLED=true` and provide `TELEGRAM_BOT_KEY` only in the isolated test environment. The default remains disabled; no environment variables were changed by this code edit.
+- The context is currently consumed only by callback paths that enter `withState()`, including keyboard menu actions. Ordinary text commands and message-driven state changes are not yet covered by the update journal.
+- This wiring does not add transactional Outbox delivery. The callback query is acknowledged to Telegram before game processing, and the game reply is still sent after commit. A crash in that gap can leave no user-visible response.
+- Do not enable this flag or webhook for any bot until all state-changing routes and outbound messages are made retry-safe and the isolated integration tests pass.
