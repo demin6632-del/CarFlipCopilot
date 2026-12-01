@@ -66,7 +66,7 @@ test("commits game handler and outbox in one transaction before returning", asyn
   const events = [];
   const client = {
     query: async (sql, params) => {
-      events.push(sql.trim().split(/\\s+/).slice(0, 3).join(" "));
+      events.push(sql.trim());
       if (/INSERT INTO telegram_update_journal/.test(sql)) return { rowCount: 1 };
       if (/INSERT INTO telegram_outbox/.test(sql)) return { rowCount: 1 };
       return { rowCount: 1 };
