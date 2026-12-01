@@ -232,7 +232,7 @@ test("street duel power is positive and rewards condition and tuning", () => {
   const boosted=game.streetDuelPower(tuned);
   assert.ok(base>0);
   assert.ok(boosted>base);
-  assert.equal(game.STREET_DUEL_STAKE,0);
+  assert.equal(game.STREET_DUEL_STAKE,50000);
 });
 
 console.log("Autonomous game tests: OK");
@@ -530,18 +530,17 @@ test("full autonomous trading loop keeps economy consistent", () => {
 });
 
 
-test("street duels are free and cannot distribute money", () => {
-  assert.equal(game.STREET_DUEL_STAKE, 0);
+test("street duels use a 50,000 virtual-currency stake", () => {
+  assert.equal(game.STREET_DUEL_STAKE, 50000);
 });
 
-test("free container and competition modes have explicit legacy refund paths", () => {
+test("paid virtual-currency containers and battles remain enabled", () => {
   const fs = require("node:fs");
   const source = fs.readFileSync(require.resolve("./autonomous-game"), "utf8");
-  assert.match(source, /entry_fee,players\) VALUES\('open',\$1,0,/);
-  assert.match(source, /entryFeePaid:false/);
-  assert.match(source, /container_battle_refund/);
-  assert.match(source, /const payout=0,fee=0/);
-  assert.match(source, /legacy_refunded/);
-  assert.match(source, /containerLastOpenTurn/);
-  assert.doesNotMatch(source, /price:150000|price:400000|price:900000/);
+  assert.match(source, /price:150000/);
+  assert.match(source, /price:400000/);
+  assert.match(source, /price:900000/);
+  assert.match(source, /container_battle_prize/);
+  assert.match(source, /street_duel_prize/);
+  assert.match(source, /STREET_DUEL_STAKE=50000/);
 });
