@@ -46,7 +46,31 @@ function log(){console.log(new Date().toISOString(),...arguments)}
 function setAiStatus(message){lastAiStatus=String(message||"");broadcast({type:"ai_status",message:lastAiStatus});}
 
 function safeName(s){return String(s||"attachment").replace(/[^a-zA-Z0-9._-]/g,"_").slice(0,120)}
-function json(res,status,obj){res.writeHead(status,{"content-type":"application/json"});res.end(JSON.stringify(obj))}
+function json(res,status,obj){res.writeHead(status,{"content-type":"application/json","cache-control":"no-store","x-content-type-options":"nosniff"});res.end(JSON.stringify(obj))}
+function readJsonBody(req,res,maxBytes=256*1024){
+ return new Promise(resolve=>{
+  let body="",size=0,finished=false;
+  const fail=(status,message)=>{if(finished)return;finished=true;json(res,status,{error:message});resolve(null);};
+  const declared=Number(req.headers["content-length"]||0);
+  if(declared>maxBytes){req.resume();return fail(413,"payload_too_large")}
+  req.on("data",chunk=>{
+   if(finished)return;
+   size+=chunk.length;
+   if(size>maxBytes){req.resume();return fail(413,"payload_too_large")}
+   body+=chunk.toString("utf8");
+  });
+  req.on("end",()=>{
+   if(finished)return;
+   finished=true;
+   try{
+    const parsed=JSON.parse(body||"{}");
+    if(!parsed||typeof parsed!=="object"||Array.isArray(parsed))throw new Error("invalid_json_object");
+    resolve(parsed);
+   }catch{json(res,400,{error:"invalid_json"});resolve(null)}
+  });
+  req.on("error",()=>fail(400,"request_error"));
+ });
+}
 function broadcast(obj,except){
  let data;
  try { data=frame(obj); } catch(e) { log("WS FRAME ERROR",e.message); return; }
@@ -181,7 +205,12 @@ const server=http.createServer((req,res)=>{
  if(req.url==="/attachments")return json(res,200,[...uploads.values()].map(({file,...x})=>x));
  if(req.url==="/bridge/state" && req.method==="POST"){
   if(!auth(req)) return json(res,401,{error:"unauthorized"});
-  let body="";req.on("data",x=>body+=x);req.on("end",()=>{try{latest=JSON.parse(body||"{}");latest.source=latest.source||"telegram_user_session";broadcast({type:"state",...latest});return json(res,200,{ok:true})}catch(e){return json(res,400,{error:e.message})}});return;
+  if(!String(req.headers["content-type"]||"").toLowerCase().includes("application/json"))return json(res,415,{error:"content_type_must_be_json"});
+  readJsonBody(req,res,256*1024).then(body=>{
+   if(!body)return;
+   latest=body;latest.source=latest.source||"telegram_user_session";
+   broadcast({type:"state",...latest});return json(res,200,{ok:true});
+  });return;
  }
  if(req.url==="/telegram/advice" && req.method==="POST"){
   // The Telegram game bridge publishes state directly. Do not require a prior
