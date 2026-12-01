@@ -72,9 +72,9 @@ function makePool({ linked = false } = {}) {
   return pool;
 }
 
-async function withServer(pool, run) {
+async function withServer(pool, run, extraOptions = {}) {
   const server = createAutoflipWebApiServer({
-    pool, botToken: BOT_TOKEN, allowedOrigins: [ORIGIN], nowSeconds: () => NOW
+    pool, botToken: BOT_TOKEN, allowedOrigins: [ORIGIN], nowSeconds: () => NOW, ...extraOptions
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
@@ -128,9 +128,26 @@ test("unlinked Telegram identity receives a one-time challenge but no session co
     assert.equal(body.challenge.expiresInSeconds, 300);
     assert.match(body.instructions, /\/link КОД/);
     assert.match(body.instructions, /@autoflip_test_bot/);
+    assert.equal(body.botUsername, "autoflip_test_bot");
+    assert.equal(body.botUrl, "https://t.me/autoflip_test_bot");
     assert.equal(response.headers.get("set-cookie"), null);
     assert.ok(pool.calls.some((call) => call.query.startsWith("INSERT INTO autonomous_telegram_link_challenges")));
   });
+});
+
+
+test("account challenge uses a validated configured Telegram bot username", async () => {
+  const pool = makePool();
+  await withServer(pool, async (base) => {
+    const response = await fetch(base + "/api/auth/telegram", {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: ORIGIN },
+      body: JSON.stringify({ initData: initData() })
+    });
+    const body = await response.json();
+    assert.equal(body.botUsername, "autoflip_test_bot");
+    assert.equal(body.botUrl, "https://t.me/autoflip_test_bot");
+  }, { botUsername: "https://evil.example/path" });
 });
 
 test("linked identity receives an HttpOnly session and only allowlisted read-only profile fields", async () => {
