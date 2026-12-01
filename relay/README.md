@@ -32,7 +32,8 @@ A dedicated entrypoint now serves the static website and its same-origin API tog
 - `AUTOFLIP_WEB_ALLOWED_ORIGINS` is a comma-separated exact-origin allowlist, e.g. `https://your-site.example`; do not use wildcards.
 - `GET /` and website assets are served from the repository's `web/` directory.
 - `POST /api/auth/telegram` verifies Telegram Mini App `initData`. If no account mapping exists, it issues a short-lived link challenge; after the user sends `/link CODE` to the bot, the same endpoint can establish a session.
-- `GET /api/me` reads the existing `autonomous_game_state` row through the confirmed private-chat mapping. It does not call game `load()` or mutate player state.
+- `GET /api/me` reads the existing `autonomous_game_state` row through the confirmed private-chat mapping and returns a small player summary.
+- `GET /api/garage` returns an allowlisted read-only list of owned vehicles (model, year, plate, mileage, purchase/market prices, condition, damage, repair cost, and whether listed). Hidden defects, risk internals, target sale price, chat IDs, and raw JSONB are never returned. Neither endpoint calls game `load()` or mutates player state.
 - Session IDs are random, stored as SHA-256 hashes, and sent only in Secure, HttpOnly, SameSite=Lax cookies. Sessions expire after seven days.
 - Profile responses contain an allowlist DTO only (player summary and garage count), not the raw JSONB, chat IDs, ledger, or vehicle registry.
 - This API must be deployed as its own Render web service. Do not replace the live Telegram bot's start command or attach this service to production until a separate preview database and deployment are approved.
