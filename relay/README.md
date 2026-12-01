@@ -19,7 +19,7 @@ Set `AUTOFLIP_WEB_URL` to the published HTTPS website URL in the Telegram bot se
 - The bot adds a `🌐 Сайт AUTOFLIP` Web App button to the `/start` keyboard only when this variable is a valid HTTPS URL.
 - `/site` sends the same Web App launch button.
 - If the variable is missing or invalid, the bot does not create a broken or insecure link.
-- The website is opened inside Telegram. This is navigation only: it does not yet authenticate the player or expose game data.
+- The website is opened inside Telegram Mini App. Once the separate Web API is deployed and `AUTOFLIP_WEB_URL` points to it, Telegram `initData` can authenticate the user and the API can expose the linked read-only profile and garage.
 - Never put `TELEGRAM_BOT_TOKEN`, `COPILOT_TOKEN`, or database credentials in the website frontend.
 
 
