@@ -952,7 +952,7 @@ async function startContainerBattle(chat,battleId) {
 }
 
 
-const STREET_DUEL_STAKE=50000;
+const STREET_DUEL_STAKE=0;
 const DUEL_BASE_POWER={vesta_2019:106,focus_2017:125,octavia_2018:150,camry_2015:181,mazda6_2017:150,a4_2016:170,x1_2015:192,qashqai_2018:144};
 function streetDuelPower(sourceCar){
   const car=clone(sourceCar);sandbox.buildCar(car);
@@ -979,21 +979,21 @@ function streetDuelText(duel,chat){
   if(!duel)return "🏁 УЛИЧНЫЕ ДУЭЛИ\n\nПока нет открытых вызовов. Создай вызов из своего гаража и дождись соперника.";
   if(duel.status==="open"){
     const own=String(duel.challenger_chat_id)===String(chat);
-    return ["🏁 УЛИЧНЫЙ ВЫЗОВ №"+duel.id,"","👤 Вызов: "+duel.challenger_name,"🚘 Автомобиль: "+duel.challenger_car.model,"🔢 Госномер: "+(duel.challenger_car?.plate||"не указан"),"⚡ Мощность: "+duel.challenger_power+" ед.","💰 Ставка: "+fmt(duel.stake),"","⏳ "+(own?"Ожидаем соперника. Взнос уже списан.":"Прими вызов своим лучшим автомобилем.")].join("\n");
+    return ["🏁 УЛИЧНЫЙ ВЫЗОВ №"+duel.id,"","👤 Вызов: "+duel.challenger_name,"🚘 Автомобиль: "+duel.challenger_car.model,"🔢 Госномер: "+(duel.challenger_car?.plate||"не указан"),"⚡ Мощность: "+duel.challenger_power+" ед.","🎮 Бесплатная дуэль · без ставок и денежных выплат","","⏳ "+(own?"Ожидаем соперника.":"Прими вызов своим лучшим автомобилем.")].join("\n");
   }
-  if(duel.status==="cancelled")return "🏁 ВЫЗОВ №"+duel.id+" ОТМЕНЁН\n\nСтавка 50 000 ₽ возвращена создателю.";
+  if(duel.status==="cancelled")return "🏁 ВЫЗОВ №"+duel.id+" ОТМЕНЁН\n\nСтарый взнос возвращён создателю, если он был.";
   const r=duel.result||{};
   return ["🏁 РЕЗУЛЬТАТ ДУЭЛИ №"+duel.id,"","🚘 "+(duel.challenger_name||"Игрок 1")+": "+(duel.challenger_car?.model||"—")+" · "+(duel.challenger_power||0)+" ед.","🔢 Госномер: "+(duel.challenger_car?.plate||"не указан"),"🚘 "+(duel.opponent_name||"Игрок 2")+": "+(duel.opponent_car?.model||"—")+" · "+(duel.opponent_power||0)+" ед.","🔢 Госномер: "+(duel.opponent_car?.plate||"не указан"),"","🏆 Победитель: "+(r.winnerName||"Ничья"),"⚡ Разница мощности: "+(r.powerDifference||0)+" ед.","💰 Выплата: "+fmt(r.payout||0),"🏦 Комиссия: "+fmt(r.fee||0)].join("\n");
 }
 function streetDuelKeyboard(duel,chat,state){
-  const aiRow=(state?.garage||[]).length?[[{text:"🤖 Сразиться с ИИ · "+fmt(STREET_DUEL_STAKE),callback_data:"ag:duel_ai"}]]:[];
+  const aiRow=(state?.garage||[]).length?[[{text:"🤖 Сразиться с ИИ · бесплатно",callback_data:"ag:duel_ai"}]]:[];
   if(duel?.status==="open")return {inline_keyboard:[
-    ...(String(duel.challenger_chat_id)!==String(chat)?[[{text:"🏁 Принять вызов · "+fmt(duel.stake),callback_data:"ag:duel_join:"+duel.id}]]:[]),
+    ...(String(duel.challenger_chat_id)!==String(chat)?[[{text:"🏁 Принять бесплатный вызов",callback_data:"ag:duel_join:"+duel.id}]]:[]),
     ...(String(duel.challenger_chat_id)===String(chat)?[[{text:"❌ Отменить вызов и вернуть ставку",callback_data:"ag:duel_cancel:"+duel.id}]]:[]),
     ...aiRow,
     [{text:"🔄 Обновить",callback_data:"ag:duel"}],[{text:"⬅️ Главное меню",callback_data:"ag:home"}]
   ]};
-  const rows=(state?.garage||[]).map(c=>[{text:"🚘 Вызвать: "+c.model+" · "+fmt(STREET_DUEL_STAKE),callback_data:"ag:duel_create:"+c.id}]);
+  const rows=(state?.garage||[]).map(c=>[{text:"🚘 Бесплатно вызвать: "+c.model,callback_data:"ag:duel_create:"+c.id}]);
   return {inline_keyboard:[...aiRow,...rows,[{text:"🔄 Обновить",callback_data:"ag:duel"}],[{text:"⬅️ Главное меню",callback_data:"ag:home"}]]};
 }
 async function createStreetDuel(chat,name,carId){
@@ -1007,11 +1007,8 @@ async function createStreetDuel(chat,name,carId){
     const state=pr.rows[0].state;ensureVehiclePlates(state);
     const car=(state.garage||[]).find(x=>String(x.id)===String(carId));
     if(!car){await client.query("ROLLBACK");return {ok:false,reason:"car"};}
-    if(Number(state.player?.balance||0)<STREET_DUEL_STAKE){await client.query("ROLLBACK");return {ok:false,reason:"money"};}
     const power=streetDuelPower(car);
-    addTx(state,"street_duel_entry",-STREET_DUEL_STAKE,"Взнос в уличную дуэль");
-    const r=await client.query("INSERT INTO autonomous_street_duels(status,challenger_chat_id,challenger_name,challenger_car,challenger_power,stake) VALUES('open',$1,$2,$3::jsonb,$4,$5) RETURNING *",[String(chat),String(name||"Перекуп"),JSON.stringify(car),power,STREET_DUEL_STAKE]);
-    state.transactions[0].description="Взнос в уличную дуэль №"+r.rows[0].id;
+    const r=await client.query("INSERT INTO autonomous_street_duels(status,challenger_chat_id,challenger_name,challenger_car,challenger_power,stake) VALUES('open',$1,$2,$3::jsonb,$4,0) RETURNING *",[String(chat),String(name||"Перекуп"),JSON.stringify(car),power]);
     await client.query("UPDATE autonomous_game_state SET state=$2::jsonb,updated_at=now() WHERE chat_id=$1",[String(chat),JSON.stringify(state)]);
     await client.query("COMMIT");return {ok:true,duel:r.rows[0]};
   }catch(e){await client.query("ROLLBACK").catch(()=>{});throw e;}finally{client.release();}
@@ -1049,24 +1046,21 @@ async function joinStreetDuel(chat,name,duelId){
     if(!challenger||!opponent){await client.query("ROLLBACK");return {ok:false,reason:"no_profile"};}
     ensureVehiclePlates(challenger);ensureVehiclePlates(opponent);
     if(!Array.isArray(opponent.garage)||!opponent.garage.length){await client.query("ROLLBACK");return {ok:false,reason:"no_car"};}
-    if(Number(opponent.player?.balance||0)<Number(duel.stake)){await client.query("ROLLBACK");return {ok:false,reason:"money"};}
+    if(Number(duel.stake)>0){
+      addTx(challenger,"street_duel_refund",Number(duel.stake),"Возврат старой ставки за отключённую дуэль №"+duel.id);
+      await client.query("UPDATE autonomous_game_state SET state=$2::jsonb,updated_at=now() WHERE chat_id=$1",[String(duel.challenger_chat_id),JSON.stringify(challenger)]);
+      const cancelled=await client.query("UPDATE autonomous_street_duels SET status='cancelled',result=$2::jsonb,finished_at=now() WHERE id=$1 RETURNING *",[duel.id,JSON.stringify({winnerName:"Ставки отключены",payout:Number(duel.stake),fee:0,legacyRefunded:true})]);
+      await client.query("COMMIT");return {ok:false,reason:"legacy_refunded",duel:cancelled.rows[0]};
+    }
     const opponentCar=opponent.garage.slice().sort((a,b)=>streetDuelPower(b)-streetDuelPower(a))[0];
     const opponentPower=streetDuelPower(opponentCar);
-    addTx(opponent,"street_duel_entry",-Number(duel.stake),"Взнос в уличную дуэль №"+duel.id);
     const challengerPower=Number(duel.challenger_power)||streetDuelPower(duel.challenger_car);
     const challengerRoll=challengerPower*(0.96+Math.random()*0.08),opponentRoll=opponentPower*(0.96+Math.random()*0.08);
     const draw=Math.abs(challengerRoll-opponentRoll)<0.75;
     const winnerChat=draw?null:(challengerRoll>opponentRoll?String(duel.challenger_chat_id):String(chat));
-    const pot=Number(duel.stake)*2,fee=draw?0:Math.round(pot*0.05),payout=draw?Number(duel.stake):pot-fee;
+    const payout=0,fee=0;
     let winnerName="Ничья";
-    if(draw){
-      addTx(challenger,"street_duel_refund",Number(duel.stake),"Возврат ставки за ничью в дуэли №"+duel.id);
-      addTx(opponent,"street_duel_refund",Number(duel.stake),"Возврат ставки за ничью в дуэли №"+duel.id);
-    }else if(winnerChat===String(duel.challenger_chat_id)){
-      winnerName=duel.challenger_name;addTx(challenger,"street_duel_prize",payout,"Победа в уличной дуэли №"+duel.id);
-    }else{
-      winnerName=String(name||"Соперник");addTx(opponent,"street_duel_prize",payout,"Победа в уличной дуэли №"+duel.id);
-    }
+    if(!draw)winnerName=winnerChat===String(duel.challenger_chat_id)?duel.challenger_name:String(name||"Соперник");
     await client.query("UPDATE autonomous_game_state SET state=$2::jsonb,updated_at=now() WHERE chat_id=$1",[String(duel.challenger_chat_id),JSON.stringify(challenger)]);
     await client.query("UPDATE autonomous_game_state SET state=$2::jsonb,updated_at=now() WHERE chat_id=$1",[String(chat),JSON.stringify(opponent)]);
     const result={winnerChat,winnerName,payout,fee,powerDifference:Math.abs(Number(duel.challenger_power||0)-Number(opponentPower||0)),challengerRoll:Math.round(challengerRoll),opponentRoll:Math.round(opponentRoll),draw};
@@ -1085,7 +1079,6 @@ async function createStreetDuelAI(chat,name,callbackId){
     state.processedCallbacks=Array.isArray(state.processedCallbacks)?state.processedCallbacks:[];
     if(callbackId&&state.processedCallbacks.includes(String(callbackId))){await client.query("ROLLBACK");return {ok:false,reason:"duplicate"};}
     if(!Array.isArray(state.garage)||!state.garage.length){await client.query("ROLLBACK");return {ok:false,reason:"no_car"};}
-    if(Number(state.player?.balance||0)<STREET_DUEL_STAKE){await client.query("ROLLBACK");return {ok:false,reason:"money"};}
     const playerCar=state.garage.slice().sort((a,b)=>streetDuelPower(b)-streetDuelPower(a))[0];
     const playerPower=streetDuelPower(playerCar);
     const eligibleAiCars=CATALOG.filter(car=>car.id!==playerCar.catalogId);
@@ -1097,15 +1090,11 @@ async function createStreetDuelAI(chat,name,callbackId){
       status:"ai",aiOpponent:true
     };
     const opponentPower=Math.max(35,Math.round(playerPower*(0.92+Math.random()*0.16)));
-    addTx(state,"street_duel_entry",-STREET_DUEL_STAKE,"Взнос в дуэль с ИИ");
     const playerRoll=playerPower*(0.96+Math.random()*0.08);
     const aiRoll=opponentPower*(0.96+Math.random()*0.08);
     const draw=Math.abs(playerRoll-aiRoll)<0.75;
     const playerWon=!draw&&playerRoll>aiRoll;
-    const payout=draw?STREET_DUEL_STAKE:playerWon?Math.round(STREET_DUEL_STAKE*1.9):0;
-    const fee=playerWon?STREET_DUEL_STAKE*2-payout:0;
-    if(draw)addTx(state,"street_duel_refund",STREET_DUEL_STAKE,"Возврат ставки за ничью с ИИ");
-    else if(playerWon)addTx(state,"street_duel_prize",payout,"Победа над ИИ в уличной дуэли");
+    const payout=0,fee=0;
     const result={
       mode:"ai",winnerChat:draw?null:playerWon?String(chat):"autoflip-ai",
       winnerName:draw?"Ничья":playerWon?String(name||"Перекуп"):"AUTOFLIP ИИ",
