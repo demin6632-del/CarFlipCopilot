@@ -2,6 +2,8 @@
 
 const http = require("node:http");
 const crypto = require("node:crypto");
+const fs = require("node:fs/promises");
+const path = require("node:path");
 const { validateTelegramWebAppInitData } = require("./telegram-webapp-auth");
 const { ensureAccountLinkSchema, createLinkChallenge } = require("./telegram-account-link");
 
