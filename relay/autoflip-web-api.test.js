@@ -136,7 +136,7 @@ test("unlinked Telegram identity receives a one-time challenge but no session co
 });
 
 
-test("account challenge uses a validated configured Telegram bot username", async () => {
+test("account challenge rejects an unsafe configured Telegram bot username", async () => {
   const pool = makePool();
   await withServer(pool, async (base) => {
     const response = await fetch(base + "/api/auth/telegram", {
