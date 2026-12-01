@@ -43,8 +43,12 @@ async function ensureTelegramDeliverySchema(pool) {
       sent_at timestamptz,
       UNIQUE (bot_key, update_id, message_key)
     );
+    ALTER TABLE telegram_outbox ADD COLUMN IF NOT EXISTS locked_at timestamptz;
+    ALTER TABLE telegram_outbox ADD COLUMN IF NOT EXISTS last_error text;
     CREATE INDEX IF NOT EXISTS telegram_outbox_pending_idx
       ON telegram_outbox(next_attempt_at, id) WHERE status IN ('pending','failed');
+    CREATE INDEX IF NOT EXISTS telegram_outbox_lease_idx
+      ON telegram_outbox(locked_at, id) WHERE status='sending';
   `);
 }
 
@@ -140,10 +144,71 @@ async function processUpdateTransaction(pool, {
   }
 }
 
+
+// Atomically leases due messages to one sender. Expired "sending" leases are
+// reclaimed after a process crash; this is at-least-once delivery, not exactly-once.
+async function claimTelegramOutboxBatch(pool, { botKey, limit = 20, leaseSeconds = 120 } = {}) {
+  if (!botKey || typeof botKey !== "string") throw new TypeError("botKey is required");
+  if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new RangeError("limit must be 1..100");
+  if (!Number.isInteger(leaseSeconds) || leaseSeconds < 10 || leaseSeconds > 3600) {
+    throw new RangeError("leaseSeconds must be 10..3600");
+  }
+  const result = await pool.query(
+    `WITH candidates AS (
+       SELECT id FROM telegram_outbox
+       WHERE bot_key=$1 AND (
+         (status IN ('pending','failed') AND next_attempt_at <= now()) OR
+         (status='sending' AND locked_at < now() - ($3::int * interval '1 second'))
+       )
+       ORDER BY next_attempt_at, id
+       FOR UPDATE SKIP LOCKED
+       LIMIT $2
+     )
+     UPDATE telegram_outbox AS outbox
+     SET status='sending', locked_at=now(), attempts=attempts+1
+     FROM candidates
+     WHERE outbox.id=candidates.id
+     RETURNING outbox.id, outbox.bot_key, outbox.update_id, outbox.message_key,
+               outbox.chat_id, outbox.payload, outbox.attempts`,
+    [botKey, limit, leaseSeconds]
+  );
+  return result.rows || [];
+}
+
+async function markTelegramOutboxSent(pool, { id }) {
+  if (!Number.isSafeInteger(Number(id)) || Number(id) <= 0) throw new TypeError("valid outbox id is required");
+  const result = await pool.query(
+    `UPDATE telegram_outbox
+     SET status='sent', sent_at=now(), locked_at=NULL, last_error=NULL
+     WHERE id=$1 AND status='sending'`,
+    [id]
+  );
+  return result.rowCount === 1;
+}
+
+async function markTelegramOutboxFailed(pool, { id, error, retryAfterSeconds = 30 }) {
+  if (!Number.isSafeInteger(Number(id)) || Number(id) <= 0) throw new TypeError("valid outbox id is required");
+  if (!Number.isInteger(retryAfterSeconds) || retryAfterSeconds < 1 || retryAfterSeconds > 86400) {
+    throw new RangeError("retryAfterSeconds must be 1..86400");
+  }
+  const message = String(error?.message || error || "delivery failed").slice(0, 1000);
+  const result = await pool.query(
+    `UPDATE telegram_outbox
+     SET status='failed', next_attempt_at=now() + ($2::int * interval '1 second'),
+         locked_at=NULL, last_error=$3
+     WHERE id=$1 AND status='sending'`,
+    [id, retryAfterSeconds, message]
+  );
+  return result.rowCount === 1;
+}
+
 module.exports = {
   validateUpdateId,
   ensureTelegramDeliverySchema,
   claimUpdateInTransaction,
   enqueueTelegramMessageInTransaction,
-  processUpdateTransaction
+  processUpdateTransaction,
+  claimTelegramOutboxBatch,
+  markTelegramOutboxSent,
+  markTelegramOutboxFailed
 };
