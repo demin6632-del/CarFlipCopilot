@@ -127,6 +127,11 @@
       }
       if (!body.linked) {
         challengeCode.textContent = body.challenge.code;
+        const botLink = challenge.querySelector("a");
+        if (botLink && typeof body.botUsername === "string" && /^[A-Za-z0-9_]{5,32}$/.test(body.botUsername)) {
+          botLink.href = "https://t.me/" + body.botUsername;
+          botLink.textContent = "@" + body.botUsername;
+        }
         challenge.hidden = false;
         profileState.textContent = "◈ ТРЕБУЕТСЯ ПРИВЯЗКА";
         setStatus("Сначала подтверди владение игровым аккаунтом через бота.");
