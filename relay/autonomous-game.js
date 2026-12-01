@@ -1113,14 +1113,14 @@ async function createStreetDuelAI(chat,name,callbackId){
 
 function containerText(state) {
   const parts=Array.isArray(state.player.containerParts)?state.player.containerParts:[];
-  return ["📦 КОНТЕЙНЕРНЫЙ ТЕРМИНАЛ","","Открывай контейнеры с запчастями и находками.","Каждый контейнер содержит случайную награду: деньги, детали или редкий приз.","","💰 Баланс: "+fmt(state.player.balance),"🧩 Деталей на складе: "+parts.length,...(parts.length?["","СКЛАД ДЕТАЛЕЙ",...parts.slice(0,8).map((p,i)=>(i+1)+". "+p.name+" · "+p.condition+"% · оценка "+fmt(p.value))]:[])].join("\n");
+  return ["📦 КОНТЕЙНЕРНЫЙ ТЕРМИНАЛ","","Бесплатные контейнеры с запчастями. Один контейнер раз в 5 игровых ходов.","Платного случайного контента и денежных призов нет.","","💰 Баланс: "+fmt(state.player.balance),"🧩 Деталей на складе: "+parts.length,...(parts.length?["","СКЛАД ДЕТАЛЕЙ",...parts.slice(0,8).map((p,i)=>(i+1)+". "+p.name+" · "+p.condition+"% · оценка "+fmt(p.value))]:[])].join("\n");
 }
 function containerKeyboard(state) {
   const parts=Array.isArray(state.player.containerParts)?state.player.containerParts:[];
   return {inline_keyboard:[
-    [{text:"📦 Стандартный · 150 000 ₽",callback_data:"ag:crate_open:standard"}],
-    [{text:"🏎 Спортивный · 400 000 ₽",callback_data:"ag:crate_open:sport"}],
-    [{text:"💎 Элитный · 900 000 ₽",callback_data:"ag:crate_open:elite"}],
+    [{text:"📦 Бесплатный контейнер",callback_data:"ag:crate_open:standard"}],
+    [{text:"🏎 Бесплатный спортивный",callback_data:"ag:crate_open:sport"}],
+    [{text:"💎 Бесплатный элитный",callback_data:"ag:crate_open:elite"}],
     ...parts.slice(0,8).map(p=>[{text:"💰 Продать "+p.name+" · "+fmt(Math.max(1000,Math.round((Number(p.value)||0)*(Number(p.condition)||50)/100/1000)*1000)),callback_data:"ag:part_sell:"+p.id}]),
     [{text:"⬅️ Главное меню",callback_data:"ag:home"}]
   ]};
@@ -1953,31 +1953,17 @@ async function handleCallback(chat,data,firstName,sendFn,answerFn,callbackId) {
       return {text:"💰 ДЕТАЛЬ ПРОДАНА\n\n"+part.name+"\nСостояние: "+part.condition+"%\nПолучено: "+fmt(revenue),markup:containerKeyboard(state)};
     }
     if(action==="crate_open"){
-      const crates={standard:{name:"Стандартный",price:150000},sport:{name:"Спортивный",price:400000},elite:{name:"Элитный",price:900000}};
+      const crates={standard:{name:"Стандартный",value:25000},sport:{name:"Спортивный",value:45000},elite:{name:"Элитный",value:65000}};
       const crate=crates[id];
       if(!crate)return {text:"⚠️ Контейнер не найден.",markup:containerKeyboard(state)};
-      if(Number(state.player.balance)<crate.price)return {text:"❌ Недостаточно денег.\nНужно: "+fmt(crate.price)+"\nБаланс: "+fmt(state.player.balance),markup:containerKeyboard(state)};
-      addTx(state,"container_open",-crate.price,"Открытие контейнера: "+crate.name);
-      const roll=rng(state), names=["Турбина","Спортивный блок двигателя","Комплект подвески","Тормозная система","Карбоновые элементы","Коробка передач"];
-      if(roll<0.38){
-        const reward=Math.round(crate.price*(0.35+rng(state)*0.85)/1000)*1000;
-        addTx(state,"container_cash",reward,"Денежная находка из контейнера");
-        return {text:"📦 КОНТЕЙНЕР ОТКРЫТ\n\n💵 Внутри наличные: "+fmt(reward)+"\nСтоимость контейнера: "+fmt(crate.price)+"\nРезультат: "+fmt(reward-crate.price),markup:containerKeyboard(state)};
-      }
-      if(roll<0.88){
-        const part={id:"loot_"+Date.now().toString(36)+"_"+Math.floor(rng(state)*1e6).toString(36),name:names[Math.floor(rng(state)*names.length)],condition:Math.round(55+rng(state)*44),quality:Math.round(45+rng(state)*54),value:Math.round(crate.price*(0.65+rng(state)*1.1)/1000)*1000};
-        state.player.containerParts=Array.isArray(state.player.containerParts)?state.player.containerParts:[];
-        state.player.containerParts.unshift(part); state.player.containerParts=state.player.containerParts.slice(0,40);
-        return {text:"📦 КОНТЕЙНЕР ОТКРЫТ\n\n🧩 Найдена деталь: "+part.name+"\nСостояние: "+part.condition+"% · качество: "+part.quality+"%\nОценка рынка: "+fmt(part.value)+"\n\nДеталь отправлена на склад. Её можно продать или сохранить для будущих проектов.",markup:containerKeyboard(state)};
-      }
-      if(roll<0.97){
-        const reward=Math.round(crate.price*(1.25+rng(state)*1.6)/1000)*1000;
-        addTx(state,"container_cash",reward,"Редкая находка из контейнера");
-        return {text:"✨ РЕДКАЯ НАХОДКА!\n\nВ контейнере обнаружен ценный лот.\n💰 Получено: "+fmt(reward)+"\nЧистый результат: "+fmt(reward-crate.price),markup:containerKeyboard(state)};
-      }
-      const jackpot=Math.round(crate.price*(3+rng(state)*3)/1000)*1000;
-      addTx(state,"container_jackpot",jackpot,"Главный приз контейнера");
-      return {text:"🏆 ДЖЕКПОТ КОНТЕЙНЕРА!\n\n💰 Главный приз: "+fmt(jackpot)+"\nЧистый результат: "+fmt(jackpot-crate.price),markup:containerKeyboard(state)};
+      const turn=Number(state.meta?.turn||0),last=Number(state.player.containerLastOpenTurn||0);
+      if(last>0&&turn-last<5)return {text:"⏳ Бесплатный контейнер можно открыть раз в 5 игровых ходов. Осталось ходов: "+(5-(turn-last))+".",markup:containerKeyboard(state)};
+      state.player.containerLastOpenTurn=turn;
+      const names=["Турбина","Спортивный блок двигателя","Комплект подвески","Тормозная система","Карбоновые элементы","Коробка передач"];
+      const part={id:"loot_"+Date.now().toString(36)+"_"+Math.floor(rng(state)*1e6).toString(36),name:names[Math.floor(rng(state)*names.length)],condition:Math.round(55+rng(state)*44),quality:Math.round(45+rng(state)*54),value:Math.round(crate.value*(0.65+rng(state)*0.7)/1000)*1000};
+      state.player.containerParts=Array.isArray(state.player.containerParts)?state.player.containerParts:[];
+      state.player.containerParts.unshift(part);state.player.containerParts=state.player.containerParts.slice(0,40);
+      return {text:"📦 БЕСПЛАТНЫЙ КОНТЕЙНЕР ОТКРЫТ\\n\\n🧩 Найдена деталь: "+part.name+"\\nСостояние: "+part.condition+"% · качество: "+part.quality+"%\\nОценка рынка: "+fmt(part.value)+"\\n\\nДеталь отправлена на склад. Следующий бесплатный контейнер — через 5 игровых ходов. Денежных призов и платного случайного контента нет.",markup:containerKeyboard(state)};
     }
     if(action==="stats")return {text:statsText(state),markup:menu()};
     return {text:mainText(state),markup:menu()};
