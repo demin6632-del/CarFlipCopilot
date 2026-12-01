@@ -129,6 +129,7 @@ async function ensureWebApiSchema(pool) {
 function createAutoflipWebApiServer(options = {}) {
   const pool = options.pool;
   const botToken = options.botToken || "";
+  const botUsername = String(options.botUsername || process.env.GAME_BOT_USERNAME || "autoflip_test_bot").replace(/^@/, "").trim();
   const allowedOrigins = new Set((options.allowedOrigins || []).filter((x) => typeof x === "string" && x.length > 0));
   const nowSeconds = options.nowSeconds || (() => Math.floor(Date.now() / 1000));
   const rateLimits = new Map();
@@ -202,7 +203,7 @@ function createAutoflipWebApiServer(options = {}) {
             ok: true,
             linked: false,
             challenge: { code: challenge.code, expiresInSeconds: challenge.expiresInSeconds },
-            instructions: "Открой личный чат с @autoflip_test_bot и отправь команду /link КОД. Затем вернись сюда и повтори вход."
+            instructions: "Открой личный чат с @" + botUsername + " и отправь команду /link КОД. Затем вернись сюда и повтори вход."
           });
         }
 
@@ -320,7 +321,7 @@ if (require.main === module) {
   }
   const { Pool } = require("pg");
   const pool = new Pool({ connectionString: databaseUrl, ssl: { rejectUnauthorized: false }, max: 5, connectionTimeoutMillis: 5000 });
-  const server = createAutoflipWebApiServer({ pool, botToken, allowedOrigins: origins });
+  const server = createAutoflipWebApiServer({ pool, botToken, allowedOrigins: origins, botUsername: process.env.GAME_BOT_USERNAME || "autoflip_test_bot" });
   const port = Number(process.env.PORT || 10000);
   server.listen(port, "0.0.0.0", () => console.log("AUTOFLIP Web API listening on " + port));
   const shutdown = async () => {
