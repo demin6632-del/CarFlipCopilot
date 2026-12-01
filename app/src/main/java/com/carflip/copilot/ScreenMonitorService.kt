@@ -52,6 +52,12 @@ class ScreenMonitorService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == "SHOW_OVERLAY") { try { showOverlay() } catch (e: Exception) { CopilotState.addEvent(this, "OVERLAY • ошибка • ${e.message}") }; return START_STICKY }
         if (intent?.action == "HIDE_OVERLAY") { hideOverlay(); return START_STICKY }
+        if (intent?.action == "RECONFIGURE_BRIDGE") {
+            if (::liveBridge.isInitialized) liveBridge.stop()
+            try { liveBridge = LiveBridge(this) { command -> handleCommand(command) }.also { it.start() } }
+            catch (e: Exception) { CopilotState.addEvent(this, "LIVE • bridge ошибка • " + (e.message ?: "ошибка")) }
+            return START_STICKY
+        }
         if (projection != null && captureReady) { showOverlay(); return START_STICKY }
         CopilotState.setMonitoring(this, false); createChannel()
         try { commandServer = CommandServer(this).also { it.start() } } catch (e: Exception) { CopilotState.addEvent(this, "LOCAL • CommandServer ошибка • ${e.message}") }
