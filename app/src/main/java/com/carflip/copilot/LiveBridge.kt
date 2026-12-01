@@ -82,6 +82,10 @@ class LiveBridge(
                 .build()
             socket = client!!.newWebSocket(request, object : WebSocketListener() {
                 override fun onOpen(ws: WebSocket, response: Response) {
+                    if (!remoteSharingEnabled() || stopped) {
+                        ws.close(1000, "remote sharing disabled")
+                        return
+                    }
                     connected = true
                     prefs.edit().putBoolean("connected", true).apply()
                     onStatus(true)
@@ -96,6 +100,7 @@ class LiveBridge(
                 }
 
                 override fun onMessage(ws: WebSocket, text: String) {
+                    if (!remoteSharingEnabled() || stopped) return
                     try {
                         val o = JSONObject(text)
                         when (o.optString("type")) {
@@ -257,5 +262,6 @@ class LiveBridge(
         client?.dispatcher?.cancelAll()
         client?.connectionPool?.evictAll()
         client = null
+        reconnectExecutor.shutdownNow()
     }
 }
