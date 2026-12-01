@@ -1,0 +1,257 @@
+"use strict";
+
+const http = require("node:http");
+const crypto = require("node:crypto");
+const { Pool } = require("pg");
+const { validateTelegramWebAppInitData } = require("./telegram-webapp-auth");
+const { ensureAccountLinkSchema, createLinkChallenge } = require("./telegram-account-link");
+
+const SESSION_TTL_SECONDS = 7 * 24 * 60 * 60;
+const BODY_LIMIT_BYTES = 16 * 1024;
+const SESSION_COOKIE = "__Host-autoflip_session";
+
+function sha256(value) {
+  return crypto.createHash("sha256").update(value, "utf8").digest();
+}
+
+function safeEqualHex(a, b) {
+  if (typeof a !== "string" || typeof b !== "string" || !/^[a-f0-9]{64}$/i.test(a) || !/^[a-f0-9]{64}$/i.test(b)) return false;
+  return crypto.timingSafeEqual(Buffer.from(a, "hex"), Buffer.from(b, "hex"));
+}
+
+function parseCookies(header) {
+  const result = Object.create(null);
+  for (const part of String(header || "").split(";")) {
+    const index = part.indexOf("=");
+    if (index <= 0) continue;
+    const key = part.slice(0, index).trim();
+    const value = part.slice(index + 1).trim();
+    if (key && !(key in result)) result[key] = value;
+  }
+  return result;
+}
+
+function json(res, status, body, extraHeaders = {}) {
+  res.writeHead(status, {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store",
+    "x-content-type-options": "nosniff",
+    "referrer-policy": "no-referrer",
+    ...extraHeaders
+  });
+  res.end(JSON.stringify(body));
+}
+
+function readJson(req) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on("data", (chunk) => {
+      size += chunk.length;
+      if (size > BODY_LIMIT_BYTES) {
+        reject(Object.assign(new Error("BODY_TOO_LARGE"), { statusCode: 413 }));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      try {
+        const value = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+        if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("JSON_OBJECT_REQUIRED");
+        resolve(value);
+      } catch {
+        reject(Object.assign(new Error("INVALID_JSON"), { statusCode: 400 }));
+      }
+    });
+    req.on("error", reject);
+  });
+}
+
+function getClientIp(req) {
+  // Do not trust X-Forwarded-For: it is spoofable unless the proxy chain is configured explicitly.
+  return req.socket?.remoteAddress || "unknown";
+}
+
+function profileDto(state) {
+  if (!state || typeof state !== "object" || !state.player || typeof state.player !== "object") return null;
+  const player = state.player;
+  const garage = Array.isArray(state.garage) ? state.garage : [];
+  return {
+    player: {
+      name: typeof player.name === "string" ? player.name.slice(0, 60) : "Перекуп",
+      level: Number.isSafeInteger(player.level) ? player.level : 1,
+      xp: Number.isSafeInteger(player.xp) ? player.xp : 0,
+      respect: Number.isSafeInteger(player.respect) ? player.respect : 0,
+      balance: Number.isSafeInteger(player.balance) ? player.balance : 0,
+      garageCapacity: Number.isSafeInteger(player.garageCapacity) ? player.garageCapacity : garage.length
+    },
+    garageCount: garage.length
+  };
+}
+
+async function ensureWebApiSchema(pool) {
+  await ensureAccountLinkSchema(pool);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS autoflip_web_sessions (
+      session_hash BYTEA PRIMARY KEY,
+      csrf_hash BYTEA NOT NULL,
+      telegram_user_id BIGINT NOT NULL,
+      private_chat_id BIGINT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      expires_at TIMESTAMPTZ NOT NULL,
+      revoked_at TIMESTAMPTZ
+    )
+  `);
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS autoflip_web_sessions_expiry_idx
+    ON autoflip_web_sessions (expires_at)
+  `);
+}
+
+function createAutoflipWebApiServer(options = {}) {
+  const pool = options.pool;
+  const botToken = options.botToken || "";
+  const allowedOrigins = new Set((options.allowedOrigins || []).filter((x) => typeof x === "string" && x.length > 0));
+  const nowSeconds = options.nowSeconds || (() => Math.floor(Date.now() / 1000));
+  const rateLimits = new Map();
+
+  if (!pool || typeof pool.query !== "function") throw new TypeError("A PostgreSQL pool is required");
+
+  function originAllowed(req) {
+    const origin = req.headers.origin;
+    return typeof origin === "string" && allowedOrigins.has(origin);
+  }
+
+  function rateLimited(req) {
+    const now = nowSeconds();
+    const key = getClientIp(req);
+    const entry = rateLimits.get(key);
+    if (!entry || now - entry.startedAt >= 60) {
+      rateLimits.set(key, { startedAt: now, count: 1 });
+      if (rateLimits.size > 5000) {
+        for (const [ip, item] of rateLimits) if (now - item.startedAt >= 60) rateLimits.delete(ip);
+      }
+      return false;
+    }
+    entry.count += 1;
+    return entry.count > 10;
+  }
+
+  async function getSession(req) {
+    const raw = parseCookies(req.headers.cookie)[SESSION_COOKIE];
+    if (typeof raw !== "string" || !/^[A-Za-z0-9_-]{40,64}$/.test(raw)) return null;
+    const result = await pool.query(
+      "SELECT csrf_hash, telegram_user_id, private_chat_id FROM autoflip_web_sessions WHERE session_hash=$1 AND expires_at>now() AND revoked_at IS NULL",
+      [sha256(raw)]
+    );
+    if (!result.rowCount) return null;
+    return { raw, ...result.rows[0] };
+  }
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      if (req.method === "GET" && req.url === "/health") {
+        return json(res, 200, { ok: true, service: "autoflip-web-api" });
+      }
+
+      if (req.method === "POST" && req.url === "/api/auth/telegram") {
+        if (!originAllowed(req)) return json(res, 403, { ok: false, error: "ORIGIN_NOT_ALLOWED" });
+        if (rateLimited(req)) return json(res, 429, { ok: false, error: "RATE_LIMITED" });
+        if (!String(req.headers["content-type"] || "").toLowerCase().startsWith("application/json")) {
+          return json(res, 415, { ok: false, error: "JSON_REQUIRED" });
+        }
+        const body = await readJson(req);
+        const identity = validateTelegramWebAppInitData(body.initData, botToken, { now: nowSeconds() });
+        if (!identity.ok) return json(res, 401, { ok: false, error: "TELEGRAM_AUTH_FAILED" });
+
+        await ensureWebApiSchema(pool);
+        const link = await pool.query(
+          "SELECT private_chat_id FROM autonomous_telegram_account_links WHERE telegram_user_id=$1",
+          [String(identity.user.id)]
+        );
+        if (!link.rowCount) {
+          const challenge = await createLinkChallenge(pool, identity.user.id);
+          if (!challenge.ok) {
+            const status = challenge.reason === "RATE_LIMITED" ? 429 : 400;
+            return json(res, status, { ok: false, error: challenge.reason });
+          }
+          return json(res, 200, {
+            ok: true,
+            linked: false,
+            challenge: { code: challenge.code, expiresInSeconds: challenge.expiresInSeconds },
+            instructions: "Открой личный чат с @autoflip_test_bot и отправь команду /link КОД. Затем вернись сюда и повтори вход."
+          });
+        }
+
+        const sessionId = crypto.randomBytes(32).toString("base64url");
+        const csrfToken = crypto.randomBytes(32).toString("base64url");
+        await pool.query(
+          "INSERT INTO autoflip_web_sessions(session_hash,csrf_hash,telegram_user_id,private_chat_id,expires_at) VALUES($1,$2,$3,$4,now()+($5 * interval '1 second'))",
+          [sha256(sessionId), sha256(csrfToken), String(identity.user.id), String(link.rows[0].private_chat_id), SESSION_TTL_SECONDS]
+        );
+        const cookie = SESSION_COOKIE + "=" + sessionId + "; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=" + SESSION_TTL_SECONDS;
+        return json(res, 200, { ok: true, linked: true, csrfToken }, { "set-cookie": cookie });
+      }
+
+      if (req.method === "GET" && req.url === "/api/me") {
+        const session = await getSession(req);
+        if (!session) return json(res, 401, { ok: false, error: "SESSION_REQUIRED" });
+        const result = await pool.query(
+          "SELECT state FROM autonomous_game_state WHERE chat_id=$1",
+          [String(session.private_chat_id)]
+        );
+        if (!result.rowCount) return json(res, 404, { ok: false, error: "GAME_PROFILE_NOT_FOUND" });
+        const profile = profileDto(result.rows[0].state);
+        if (!profile) return json(res, 404, { ok: false, error: "GAME_PROFILE_NOT_FOUND" });
+        return json(res, 200, { ok: true, profile });
+      }
+
+      if (req.method === "POST" && req.url === "/api/logout") {
+        if (!originAllowed(req)) return json(res, 403, { ok: false, error: "ORIGIN_NOT_ALLOWED" });
+        const session = await getSession(req);
+        if (!session) return json(res, 401, { ok: false, error: "SESSION_REQUIRED" });
+        const body = await readJson(req);
+        const supplied = req.headers["x-csrf-token"];
+        const csrfHash = Buffer.isBuffer(session.csrf_hash) ? session.csrf_hash.toString("hex") : "";
+        if (typeof supplied !== "string" || !safeEqualHex(sha256(supplied).toString("hex"), csrfHash)) {
+          return json(res, 403, { ok: false, error: "CSRF_INVALID" });
+        }
+        await pool.query("UPDATE autoflip_web_sessions SET revoked_at=now() WHERE session_hash=$1 AND revoked_at IS NULL", [sha256(session.raw)]);
+        return json(res, 200, { ok: true }, {
+          "set-cookie": SESSION_COOKIE + "=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0"
+        });
+      }
+
+      return json(res, 404, { ok: false, error: "NOT_FOUND" });
+    } catch (error) {
+      const status = Number.isInteger(error.statusCode) ? error.statusCode : 500;
+      if (status >= 500) console.error("AUTOFLIP WEB API ERROR:", error?.message || error);
+      return json(res, status, { ok: false, error: status >= 500 ? "INTERNAL_ERROR" : error.message });
+    }
+  });
+
+  return server;
+}
+
+if (require.main === module) {
+  const databaseUrl = process.env.DATABASE_URL || "";
+  const botToken = process.env.TELEGRAM_BOT_TOKEN || "";
+  const origins = String(process.env.AUTOFLIP_WEB_ALLOWED_ORIGINS || "").split(",").map((x) => x.trim()).filter(Boolean);
+  if (!databaseUrl || !botToken || origins.length === 0) {
+    console.error("AUTOFLIP WEB API requires DATABASE_URL, TELEGRAM_BOT_TOKEN and AUTOFLIP_WEB_ALLOWED_ORIGINS.");
+    process.exit(1);
+  }
+  const pool = new Pool({ connectionString: databaseUrl, ssl: { rejectUnauthorized: false }, max: 5, connectionTimeoutMillis: 5000 });
+  const server = createAutoflipWebApiServer({ pool, botToken, allowedOrigins: origins });
+  const port = Number(process.env.PORT || 10000);
+  server.listen(port, "0.0.0.0", () => console.log("AUTOFLIP Web API listening on " + port));
+  const shutdown = async () => {
+    server.close();
+    await pool.end().catch(() => {});
+  };
+  process.on("SIGTERM", shutdown);
+  process.on("SIGINT", shutdown);
+}
+
+module.exports = { createAutoflipWebApiServer, ensureWebApiSchema, profileDto, SESSION_TTL_SECONDS, SESSION_COOKIE };
