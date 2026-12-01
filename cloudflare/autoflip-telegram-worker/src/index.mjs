@@ -17,12 +17,38 @@ function json(data, status = 200) {
   });
 }
 
-async function readJsonLimited(request, maxBytes = 256 * 1024) {
+async function readJsonLimited(request, maxBytes = 96 * 1024) {
   const declared = Number(request.headers.get("content-length") || 0);
   if (declared > maxBytes) throw new Error("PAYLOAD_TOO_LARGE");
-  const raw = await request.text();
-  if (encoder.encode(raw).byteLength > maxBytes) throw new Error("PAYLOAD_TOO_LARGE");
-  return JSON.parse(raw);
+  if (!request.body) throw new Error("INVALID_JSON");
+  const reader = request.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel();
+        throw new Error("PAYLOAD_TOO_LARGE");
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  try {
+    return JSON.parse(new TextDecoder().decode(bytes));
+  } catch {
+    throw new Error("INVALID_JSON");
+  }
 }
 
 async function registerWebhook(request, env) {
