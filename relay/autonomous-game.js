@@ -1440,14 +1440,14 @@ async function handleCallback(chat,data,firstName,sendFn,answerFn,callbackId) {
   if(action==="duel_ai"){
     const result=await createStreetDuelAI(chat,firstName,callbackId),state=await load(chat,firstName);
     const openDuel=await getOpenStreetDuel();
-    const messages={no_profile:"Сначала открой игру командой /start.",no_car:"В гараже нет автомобиля для гонки. Сначала купи машину.",money:"Для дуэли с ИИ нужно 50 000 ₽.",duplicate:"Эта дуэль уже обработана. Открой раздел дуэлей ещё раз."};
+    const messages={no_profile:"Сначала открой игру командой /start.",no_car:"В гараже нет автомобиля для гонки. Сначала купи машину.",duplicate:"Эта дуэль уже обработана. Открой раздел дуэлей ещё раз."};
     const text=result.ok?streetDuelText(result.duel,chat):"⚠️ "+(messages[result.reason]||"Не удалось начать дуэль с ИИ.");
     await screen(sendFn,chat,state,text,streetDuelKeyboard(openDuel,chat,state));return true;
   }
   if(action==="duel_create"){
     const result=await createStreetDuel(chat,firstName,id),duel=result.duel||await getOpenStreetDuel(),state=await load(chat,firstName);
-    const messages={exists:"Уже есть открытый вызов. Дождись его завершения.",no_profile:"Сначала открой игру командой /start.",car:"Эта машина уже не в гараже.",money:"Для вызова нужно 50 000 ₽."};
-    await sendFn(chat,result.ok?"🏁 Вызов создан! 50 000 ₽ списаны и зарезервированы.":"⚠️ "+(messages[result.reason]||"Не удалось создать вызов."),{reply_markup:streetDuelKeyboard(duel,chat,state)});return true;
+    const messages={exists:"Уже есть открытый вызов. Дождись его завершения.",no_profile:"Сначала открой игру командой /start.",car:"Эта машина уже не в гараже."};
+    await sendFn(chat,result.ok?"🏁 Бесплатный вызов создан! Денежные ставки и выплаты отключены.":"⚠️ "+(messages[result.reason]||"Не удалось создать вызов."),{reply_markup:streetDuelKeyboard(duel,chat,state)});return true;
   }
   if(action==="duel_cancel"){
     const result=await cancelStreetDuel(chat,id),state=await load(chat,firstName);
