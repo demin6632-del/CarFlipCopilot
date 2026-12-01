@@ -5,6 +5,12 @@
 // the game mutation. This module deliberately does not open or commit a tx.
 
 function validateUpdateId(updateId) {
+  if (
+    (typeof updateId !== "number" && typeof updateId !== "string") ||
+    (typeof updateId === "string" && !/^(0|[1-9]\\d*)$/.test(updateId))
+  ) {
+    throw new TypeError("Telegram update_id must be a non-negative safe integer");
+  }
   const id = Number(updateId);
   if (!Number.isSafeInteger(id) || id < 0) {
     throw new TypeError("Telegram update_id must be a non-negative safe integer");
