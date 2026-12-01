@@ -226,6 +226,45 @@ function createAutoflipWebApiServer(options = {}) {
         });
       }
 
+      if ((req.method === "GET" || req.method === "HEAD") && !req.url.startsWith("/api/")) {
+        const webRoot = path.resolve(__dirname, "..", "web");
+        let relative;
+        try {
+          relative = decodeURIComponent(new URL(req.url, "http://localhost").pathname).replace(/^\/+/, "");
+        } catch {
+          return json(res, 400, { ok: false, error: "INVALID_PATH" });
+        }
+        if (!relative) relative = "index.html";
+        const filePath = path.resolve(webRoot, relative);
+        if (!filePath.startsWith(webRoot + path.sep)) return json(res, 404, { ok: false, error: "NOT_FOUND" });
+        const mime = {
+          ".html": "text/html; charset=utf-8",
+          ".css": "text/css; charset=utf-8",
+          ".js": "text/javascript; charset=utf-8",
+          ".svg": "image/svg+xml",
+          ".png": "image/png",
+          ".jpg": "image/jpeg",
+          ".jpeg": "image/jpeg",
+          ".webp": "image/webp",
+          ".ico": "image/x-icon"
+        }[path.extname(filePath).toLowerCase()];
+        if (!mime) return json(res, 404, { ok: false, error: "NOT_FOUND" });
+        try {
+          const data = await fs.readFile(filePath);
+          res.writeHead(200, {
+            "content-type": mime,
+            "content-length": data.length,
+            "cache-control": path.extname(filePath) === ".html" ? "no-cache" : "public, max-age=300",
+            "x-content-type-options": "nosniff",
+            "referrer-policy": "no-referrer"
+          });
+          return res.end(req.method === "HEAD" ? undefined : data);
+        } catch (error) {
+          if (error.code === "ENOENT" || error.code === "EISDIR") return json(res, 404, { ok: false, error: "NOT_FOUND" });
+          throw error;
+        }
+      }
+
       return json(res, 404, { ok: false, error: "NOT_FOUND" });
     } catch (error) {
       const status = Number.isInteger(error.statusCode) ? error.statusCode : 500;
