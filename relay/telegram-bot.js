@@ -4,6 +4,7 @@ const https = require("https");
 const sharp = require("sharp");
 const { acquireTelegramPollLock, releaseTelegramPollLock } = require("./telegram-poll-lock");
 const autonomousGame = require("./autonomous-game");
+const { getWebsiteUrl, websiteWebAppButton } = require("./telegram-site-link");
 
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || "";
 const API = "https://api.telegram.org/bot" + BOT_TOKEN;
@@ -164,7 +165,8 @@ async function registerBotCommands(){
     {command:"start",description:"Начать игру AUTOFLIP"},
     {command:"game",description:"Открыть AUTOFLIP"},
     {command:"perekup",description:"Открыть игру"},
-    {command:"help",description:"Помощь и правила"}
+    {command:"help",description:"Помощь и правила"},
+    {command:"site",description:"Открыть сайт AUTOFLIP"}
   ];
   for(let attempt=1;attempt<=5;attempt++){
     try{
@@ -195,7 +197,7 @@ async function handleMessage(m){
   if(controlActions[text]) return autonomousGame.handleCallback(chat,"ag:"+controlActions[text],m.from?.first_name||"Перекуп",(c,t,extra)=>send(c,t,extra));
   if(command==="/help") return send(chat,"🧭 AUTOFLIP — ПОМОЩЬ\n\n/start — начать\n/game — открыть игру\n/perekup — открыть игру\n/help — эта помощь\n\nИспользуй кнопки внутри игры.",{reply_markup:{inline_keyboard:[[{text:"🎮 Открыть AUTOFLIP",callback_data:"ag:home"}]]}});
   if(command==="/start"||command==="/game"||command==="/perekup"){
-    await tg("sendMessage",{chat_id:chat,text:"🎮 КНОПКИ УПРАВЛЕНИЯ AUTOFLIP\nВыбирай раздел кнопками внизу. Вводить команды вручную не нужно.",reply_markup:{keyboard:[[{text:"🚗 Рынок"},{text:"🌐 Общий рынок"}],[{text:"🚘 Мои объявления"}],[{text:"🏠 Гараж"}],[{text:"📅 Сегодня"},{text:"📋 Контракты"}],[{text:"🔢 Номера"},{text:"📊 Статистика"}],[{text:"🏦 Банк"},{text:"🏆 Рейтинг игроков"}],[{text:"📦 Контейнеры"}],[{text:"⚔️ Сражения"}],[{text:"🏁 Уличные дуэли"}],[{text:"🏆 Чемпионат"}],[{text:"🏠 Главное меню"}]],resize_keyboard:true,is_persistent:true}});
+    await tg("sendMessage",{chat_id:chat,text:"🎮 КНОПКИ УПРАВЛЕНИЯ AUTOFLIP\nВыбирай раздел кнопками внизу. Вводить команды вручную не нужно.",reply_markup:{keyboard:(()=>{const rows=[[{text:"🚗 Рынок"},{text:"🌐 Общий рынок"}],[{text:"🚘 Мои объявления"}],[{text:"🏠 Гараж"}],[{text:"📅 Сегодня"},{text:"📋 Контракты"}],[{text:"🔢 Номера"},{text:"📊 Статистика"}],[{text:"🏦 Банк"},{text:"🏆 Рейтинг игроков"}],[{text:"📦 Контейнеры"}],[{text:"⚔️ Сражения"}],[{text:"🏁 Уличные дуэли"}],[{text:"🏆 Чемпионат"}],[{text:"🏠 Главное меню"}]];const websiteButton=websiteWebAppButton();if(websiteButton)rows.push([websiteButton]);return rows;})(),resize_keyboard:true,is_persistent:true}});
     return autonomousGame.handleText(chat,"/perekup",m.from?.first_name||"Перекуп",(c,t,extra)=>send(c,t,extra));
   }
   return autonomousGame.handleText(chat,text,m.from?.first_name||"Перекуп",(c,t,extra)=>send(c,t,extra));
