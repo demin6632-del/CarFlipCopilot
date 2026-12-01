@@ -1,0 +1,13 @@
+name = "autoflip-telegram-webhook"
+main = "src/index.mjs"
+compatibility_date = "2026-12-01"
+
+[[queues.producers]]
+binding = "AUTOFLIP_UPDATES"
+queue = "autoflip-telegram-updates"
+
+[[queues.consumers]]
+queue = "autoflip-telegram-updates"
+max_batch_size = 1
+max_batch_timeout = 1
+max_retries = 12
