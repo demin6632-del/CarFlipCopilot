@@ -60,3 +60,69 @@ test("rejects oversized or malformed outbox payloads", async () => {
     chatId: 100, payload: []
   }), /must be an object/);
 });
+
+
+test("commits game handler and outbox in one transaction before returning", async () => {
+  const events = [];
+  const client = {
+    query: async (sql, params) => {
+      events.push(sql.trim().split(/\\s+/).slice(0, 3).join(" "));
+      if (/INSERT INTO telegram_update_journal/.test(sql)) return { rowCount: 1 };
+      if (/INSERT INTO telegram_outbox/.test(sql)) return { rowCount: 1 };
+      return { rowCount: 1 };
+    },
+    release: () => events.push("RELEASE")
+  };
+  const pool = { connect: async () => client };
+  const { processUpdateTransaction } = require("./telegram-update-store");
+  const result = await processUpdateTransaction(pool, {
+    botKey: "test-bot", updateId: 10, chatId: 200, updateKind: "message"
+  }, async tx => {
+    events.push("GAME_MUTATION");
+    await tx.query("UPDATE autonomous_game_state SET state='{}'::jsonb WHERE chat_id=$1", ["200"]);
+    return [{ messageKey: "result-0", payload: { text: "Успех" } }];
+  });
+  assert.deepEqual(result, { duplicate: false, messagesQueued: 1 });
+  assert.ok(events.indexOf("BEGIN") < events.indexOf("INSERT INTO telegram_update_journal"));
+  assert.ok(events.indexOf("GAME_MUTATION") < events.indexOf("INSERT INTO telegram_outbox"));
+  assert.ok(events.indexOf("COMMIT") < events.indexOf("RELEASE"));
+});
+
+test("rolls back journal and game mutation when handler fails", async () => {
+  const events = [];
+  const client = {
+    query: async sql => {
+      events.push(sql.trim().split(/\\s+/).slice(0, 3).join(" "));
+      if (/INSERT INTO telegram_update_journal/.test(sql)) return { rowCount: 1 };
+      return { rowCount: 1 };
+    },
+    release: () => events.push("RELEASE")
+  };
+  const pool = { connect: async () => client };
+  const { processUpdateTransaction } = require("./telegram-update-store");
+  await assert.rejects(() => processUpdateTransaction(pool, {
+    botKey: "test-bot", updateId: 11, chatId: 200, updateKind: "message"
+  }, async () => { throw new Error("game mutation failed"); }), /game mutation failed/);
+  assert.ok(events.includes("ROLLBACK"));
+  assert.ok(!events.includes("COMMIT"));
+});
+
+test("duplicate update skips game handler and rolls back read transaction", async () => {
+  const events = [];
+  const client = {
+    query: async sql => {
+      events.push(sql.trim().split(/\\s+/).slice(0, 3).join(" "));
+      if (/INSERT INTO telegram_update_journal/.test(sql)) return { rowCount: 0 };
+      return { rowCount: 1 };
+    },
+    release: () => events.push("RELEASE")
+  };
+  const pool = { connect: async () => client };
+  const { processUpdateTransaction } = require("./telegram-update-store");
+  const result = await processUpdateTransaction(pool, {
+    botKey: "test-bot", updateId: 12, chatId: 200, updateKind: "message"
+  }, async () => { throw new Error("must not execute"); });
+  assert.deepEqual(result, { duplicate: true, messagesQueued: 0 });
+  assert.ok(events.includes("ROLLBACK"));
+  assert.ok(!events.includes("COMMIT"));
+});
