@@ -50,10 +50,10 @@ services:
   - type: web
     name: autoflip-web-api
     runtime: node
-    rootDir: relay
-    buildCommand: npm install
-    startCommand: npm run start:web
+    buildCommand: cd relay && npm install
+    startCommand: cd relay && npm run start:web
     plan: free
+    autoDeployTrigger: checksPass
     healthCheckPath: /health
     envVars:
       - key: DATABASE_URL
@@ -61,4 +61,7 @@ services:
       - key: TELEGRAM_BOT_TOKEN
         sync: false
       - key: AUTOFLIP_WEB_ALLOWED_ORIGINS
-        sync: false
+        fromService:
+          type: web
+          name: autoflip-web-api
+          envVarKey: RENDER_EXTERNAL_HOSTNAME
