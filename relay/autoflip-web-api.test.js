@@ -191,3 +191,28 @@ test("logout requires the session CSRF token", async () => {
     assert.ok(pool.calls.some((call) => call.query.startsWith("UPDATE autoflip_web_sessions SET revoked_at")));
   });
 });
+
+
+test("web API serves the static AUTOFLIP website from the same origin", async () => {
+  const pool = makePool();
+  await withServer(pool, async (base) => {
+    const home = await fetch(base + "/");
+    assert.equal(home.status, 200);
+    assert.match(home.headers.get("content-type"), /text\/html/);
+    const html = await home.text();
+    assert.match(html, /AUTOFLIP/);
+    assert.match(html, /account-login/);
+    const script = await fetch(base + "/app.js");
+    assert.equal(script.status, 200);
+    assert.match(script.headers.get("content-type"), /javascript/);
+  });
+});
+
+test("web API static server does not expose files outside the website directory", async () => {
+  const pool = makePool();
+  await withServer(pool, async (base) => {
+    const response = await fetch(base + "/..%2frelay%2ftelegram-bot.js");
+    assert.equal(response.status, 404);
+    assert.deepEqual(await response.json(), { ok: false, error: "NOT_FOUND" });
+  });
+});
