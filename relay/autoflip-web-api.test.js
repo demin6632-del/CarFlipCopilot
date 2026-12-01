@@ -216,3 +216,37 @@ test("web API static server does not expose files outside the website directory"
     assert.deepEqual(await response.json(), { ok: false, error: "NOT_FOUND" });
   });
 });
+
+
+test("garage endpoint returns only the safe vehicle summary fields", async () => {
+  const pool = makePool({ linked: true });
+  await withServer(pool, async (base) => {
+    const auth = await fetch(base + "/api/auth/telegram", {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: ORIGIN },
+      body: JSON.stringify({ initData: initData() })
+    });
+    const cookiePair = auth.headers.get("set-cookie").split(";")[0];
+    const response = await fetch(base + "/api/garage", { headers: { cookie: cookiePair } });
+    const body = await response.json();
+    assert.equal(response.status, 200);
+    assert.deepEqual(body, {
+      ok: true,
+      garage: [
+        { id: "car-1", model: "Автомобиль", year: null, plate: "", mileage: 0, buyPrice: 0, marketPrice: 0, condition: 0, damage: 0, repairCost: 0, listed: false },
+        { id: "car-2", model: "Автомобиль", year: null, plate: "", mileage: 0, buyPrice: 0, marketPrice: 0, condition: 0, damage: 0, repairCost: 0, listed: false }
+      ]
+    });
+    assert.equal(JSON.stringify(body).includes("do-not-return"), false);
+    assert.equal(JSON.stringify(body).includes("999999999"), false);
+  });
+});
+
+test("garage endpoint requires a valid session", async () => {
+  const pool = makePool();
+  await withServer(pool, async (base) => {
+    const response = await fetch(base + "/api/garage");
+    assert.equal(response.status, 401);
+    assert.deepEqual(await response.json(), { ok: false, error: "SESSION_REQUIRED" });
+  });
+});
