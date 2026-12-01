@@ -190,12 +190,12 @@ async function registerBotCommands(){
   }
   return false;
 }
-async function handleMessage(m){
+async function handleMessage(m, updateContext){
   const chat=m?.chat?.id;if(chat==null)return;
   const text=String(m.text||"").trim();
   const command=text.split(/\s/,1)[0].split("@")[0].toLowerCase();
   const controlActions={"🚗 Рынок":"market","🌐 Общий рынок":"pmarket","🚘 Мои объявления":"pmarket_mine","🏠 Гараж":"garage","📅 Сегодня":"day","📋 Контракты":"contracts","🔢 Номера":"plates","📊 Статистика":"stats","🏦 Банк":"finance","🏆 Рейтинг игроков":"leaderboard","📦 Контейнеры":"containers","⚔️ Сражения":"battle","🏁 Уличные дуэли":"duel","🏆 Чемпионат":"championship","🏠 Главное меню":"home","⬅️ В меню":"home"};
-  if(controlActions[text]) return autonomousGame.handleCallback(chat,"ag:"+controlActions[text],m.from?.first_name||"Перекуп",(c,t,extra)=>send(c,t,extra));
+  if(controlActions[text]) return autonomousGame.handleCallback(chat,"ag:"+controlActions[text],m.from?.first_name||"Перекуп",(c,t,extra)=>send(c,t,extra),()=>Promise.resolve(),undefined,updateContext);
   if(command==="/help") return send(chat,"🧭 AUTOFLIP — ПОМОЩЬ\n\n/start — начать\n/game — открыть игру\n/perekup — открыть игру\n/link КОД — привязать профиль\n/help — эта помощь\n\nИспользуй кнопки внутри игры.",{reply_markup:{inline_keyboard:[[{text:"🎮 Открыть AUTOFLIP",callback_data:"ag:home"}]]}});
   if(command==="/link"){
     const poolPromise=pollStateDb();
@@ -215,11 +215,11 @@ async function handleMessage(m){
   }
   return autonomousGame.handleText(chat,text,m.from?.first_name||"Перекуп",(c,t,extra)=>send(c,t,extra));
 }
-async function handleCallback(q, acknowledged=false){
+async function handleCallback(q, acknowledged=false, updateContext){
   const chat=q?.message?.chat?.id,data=String(q?.data||"");if(chat==null)return;
   if(!acknowledged){try{await tg("answerCallbackQuery",{callback_query_id:q.id});}catch{}}
   if(!data.startsWith("ag:"))return;
-  return autonomousGame.handleCallback(chat,data,q.from?.first_name||"Перекуп",(c,t,extra)=>send(c,t,extra),()=>Promise.resolve(),q.id);
+  return autonomousGame.handleCallback(chat,data,q.from?.first_name||"Перекуп",(c,t,extra)=>send(c,t,extra),()=>Promise.resolve(),q.id,updateContext);
 }
 async function processUpdate(update){
   if(!update||typeof update!=="object")return false;
@@ -229,10 +229,20 @@ async function processUpdate(update){
     catch(e){console.log("CALLBACK ACK WARNING:",e?.message||e);}
   }
   const chat=update.callback_query?.message?.chat?.id??update.message?.chat?.id??"global";
+  let updateContext;
+  if (process.env.TELEGRAM_UPDATE_JOURNAL_ENABLED === "true") {
+    if (!process.env.TELEGRAM_BOT_KEY) throw new Error("TELEGRAM_BOT_KEY is required when update journaling is enabled");
+    if (!Number.isSafeInteger(update.update_id) || update.update_id < 0) throw new Error("Invalid Telegram update_id");
+    updateContext = {
+      botKey: process.env.TELEGRAM_BOT_KEY,
+      updateId: update.update_id,
+      updateKind: update.callback_query ? "callback_query" : "message"
+    };
+  }
   return enqueueChatUpdate(chat,async()=>{
     try{
-      if(update.callback_query)await handleCallback(update.callback_query,true);
-      else if(update.message)await handleMessage(update.message);
+      if(update.callback_query)await handleCallback(update.callback_query,true,updateContext);
+      else if(update.message)await handleMessage(update.message,updateContext);
       if(update.update_id!=null){
         const next=Math.max(offset,Number(update.update_id)+1);
         offset=next;
