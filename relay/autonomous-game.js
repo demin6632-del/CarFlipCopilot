@@ -989,7 +989,7 @@ function streetDuelKeyboard(duel,chat,state){
   const aiRow=(state?.garage||[]).length?[[{text:"🤖 Сразиться с ИИ · бесплатно",callback_data:"ag:duel_ai"}]]:[];
   if(duel?.status==="open")return {inline_keyboard:[
     ...(String(duel.challenger_chat_id)!==String(chat)?[[{text:"🏁 Принять бесплатный вызов",callback_data:"ag:duel_join:"+duel.id}]]:[]),
-    ...(String(duel.challenger_chat_id)===String(chat)?[[{text:"❌ Отменить вызов и вернуть ставку",callback_data:"ag:duel_cancel:"+duel.id}]]:[]),
+    ...(String(duel.challenger_chat_id)===String(chat)?[[{text:"❌ Отменить бесплатный вызов",callback_data:"ag:duel_cancel:"+duel.id}]]:[]),
     ...aiRow,
     [{text:"🔄 Обновить",callback_data:"ag:duel"}],[{text:"⬅️ Главное меню",callback_data:"ag:home"}]
   ]};
@@ -1452,13 +1452,13 @@ async function handleCallback(chat,data,firstName,sendFn,answerFn,callbackId) {
   if(action==="duel_cancel"){
     const result=await cancelStreetDuel(chat,id),state=await load(chat,firstName);
     const duel=result.duel||await getOpenStreetDuel()||await getStreetDuelForPlayer(chat);
-    const message=result.ok?"✅ Вызов отменён. Ставка 50 000 ₽ возвращена.":(result.reason==="owner"?"⚠️ Отменить вызов может только его создатель.":"⚠️ Этот вызов уже закрыт.");
+    const message=result.ok?"✅ Вызов отменён. Если это был старый платный вызов, ставка возвращена.":(result.reason==="owner"?"⚠️ Отменить вызов может только его создатель.":"⚠️ Этот вызов уже закрыт.");
     await sendFn(chat,message,{reply_markup:streetDuelKeyboard(duel,chat,state)});return true;
   }
   if(action==="duel_join"){
     const result=await joinStreetDuel(chat,firstName,id),state=await load(chat,firstName);
     const duel=result.duel||await getOpenStreetDuel()||await getStreetDuelForPlayer(chat);
-    const messages={closed:"Этот вызов уже завершён.",self:"Нельзя принять собственный вызов.",no_profile:"Сначала открой игру командой /start.",no_car:"В гараже нет автомобиля для гонки.",money:"Недостаточно денег для ставки 50 000 ₽."};
+    const messages={closed:"Этот вызов уже завершён.",legacy_refunded:"Это был старый платный вызов. Он отменён, взнос создателю возвращён. Создай новую бесплатную дуэль.",self:"Нельзя принять собственный вызов.",no_profile:"Сначала открой игру командой /start.",no_car:"В гараже нет автомобиля для гонки."};
     await screen(sendFn,chat,state,result.ok?streetDuelText(result.duel,chat):"⚠️ "+(messages[result.reason]||"Не удалось принять вызов."),streetDuelKeyboard(duel,chat,state));return true;
   }
   if(action==="battle"||action==="battle_results"){
@@ -1475,8 +1475,8 @@ async function handleCallback(chat,data,firstName,sendFn,answerFn,callbackId) {
   if(action==="battle_join"){
     const result=await joinContainerBattle(chat,firstName,id);
     const battle=result.battle||await getContainerBattle();
-    const messages={closed:"Комната уже закрыта.",joined:"Ты уже участник этой комнаты.",full:"В комнате уже 10 участников.",other_room:"Ты уже записан в другую открытую битву.",no_profile:"Сначала открой игру командой /start.",money:"Недостаточно денег для взноса."};
-    await sendFn(chat,result.ok?"⚔️ Ты вступил в битву! Взнос 100 000 ₽ списан.": "⚠️ "+(messages[result.reason]||"Не удалось вступить."),{reply_markup:battleKeyboard(battle,chat)});
+    const messages={closed:"Комната уже закрыта.",joined:"Ты уже участник этой комнаты.",full:"В комнате уже 10 участников.",other_room:"Ты уже записан в другую открытую битву.",no_profile:"Сначала открой игру командой /start."};
+    await sendFn(chat,result.ok?"⚔️ Ты вступил в бесплатную битву! Денежных взносов и призов нет.": "⚠️ "+(messages[result.reason]||"Не удалось вступить."),{reply_markup:battleKeyboard(battle,chat)});
     return true;
   }
   if(action==="battle_start"){
