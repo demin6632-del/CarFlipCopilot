@@ -60,8 +60,3 @@ services:
         sync: false
       - key: TELEGRAM_BOT_TOKEN
         sync: false
-      - key: AUTOFLIP_WEB_ALLOWED_ORIGINS
-        fromService:
-          type: web
-          name: autoflip-web-api
-          envVarKey: RENDER_EXTERNAL_HOSTNAME
