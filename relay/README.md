@@ -28,8 +28,8 @@ Set `AUTOFLIP_WEB_URL` to the published HTTPS website URL in the Telegram bot se
 A dedicated entrypoint now serves the static website and its same-origin API together:
 
 - Start command: `npm run start:web` (working directory: `relay`).
-- Required environment: `DATABASE_URL`, `TELEGRAM_BOT_TOKEN`, `AUTOFLIP_WEB_ALLOWED_ORIGINS`.
-- `AUTOFLIP_WEB_ALLOWED_ORIGINS` is a comma-separated exact-origin allowlist, e.g. `https://your-site.example`; do not use wildcards.
+- Required environment: `DATABASE_URL` and `TELEGRAM_BOT_TOKEN`. Render's built-in `RENDER_EXTERNAL_HOSTNAME` is automatically added to the exact HTTPS origin allowlist. `AUTOFLIP_WEB_ALLOWED_ORIGINS` is optional and can contain comma-separated exact HTTPS origins or hostnames for additional custom domains.
+- Do not use wildcard origins.
 - `GET /` and website assets are served from the repository's `web/` directory.
 - `POST /api/auth/telegram` verifies Telegram Mini App `initData`. If no account mapping exists, it issues a short-lived link challenge; after the user sends `/link CODE` to the bot, the same endpoint can establish a session.
 - `GET /api/me` reads the existing `autonomous_game_state` row through the confirmed private-chat mapping and returns a small player summary.
