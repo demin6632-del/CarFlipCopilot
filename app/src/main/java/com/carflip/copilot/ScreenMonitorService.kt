@@ -263,6 +263,6 @@ class ScreenMonitorService : Service() {
         captureReady = false
     }
 
-    override fun onDestroy(){CopilotState.setMonitoring(this,false);processingOcr=false;try{if(::commandServer.isInitialized)commandServer.stop()}catch(_:Exception){};;try{if(::liveBridge.isInitialized)liveBridge.stop()}catch(_:Exception){};releaseCaptureOnly();if(!captureStopping){try{projection?.stop()}catch(_:Exception){}};projection=null;try{captureThread?.quitSafely()}catch(_:Exception){};captureThread=null;captureHandler=null;decisionHandler=null;try{overlay?.let{(getSystemService(WINDOW_SERVICE) as WindowManager).removeView(it)}}catch(_:Exception){};overlay=null;try{lastFrame?.recycle()}catch(_:Exception){};lastFrame=null;super.onDestroy()}
+    override fun onDestroy(){CopilotState.setMonitoring(this,false);processingOcr=false;try{if(::commandServer.isInitialized)commandServer.stop()}catch(_:Exception){};try{if(::liveBridge.isInitialized)liveBridge.stop()}catch(_:Exception){};releaseCaptureOnly();if(!captureStopping){try{projection?.stop()}catch(_:Exception){}};projection=null;try{captureThread?.quitSafely()}catch(_:Exception){};captureThread=null;captureHandler=null;decisionHandler=null;try{overlay?.let{(getSystemService(WINDOW_SERVICE) as WindowManager).removeView(it)}}catch(_:Exception){};overlay=null;try{lastFrame?.recycle()}catch(_:Exception){};lastFrame=null;super.onDestroy()}
     override fun onBind(intent: Intent?): IBinder?=null
 }
