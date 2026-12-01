@@ -43,7 +43,7 @@ services:
           envVarKey: COPILOT_TOKEN
         sync: false
       - key: GAME_BOT_USERNAME
-        value: m0dsbeamngbot
+        value: autoflip_test_bot
       - key: BRIDGE_PORT
         value: "10000"
 
