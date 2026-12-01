@@ -983,13 +983,13 @@ function streetDuelText(duel,chat){
   }
   if(duel.status==="cancelled")return "🏁 ВЫЗОВ №"+duel.id+" ОТМЕНЁН\n\nСтарый взнос возвращён создателю, если он был.";
   const r=duel.result||{};
-  return ["🏁 РЕЗУЛЬТАТ ДУЭЛИ №"+duel.id,"","🚘 "+(duel.challenger_name||"Игрок 1")+": "+(duel.challenger_car?.model||"—")+" · "+(duel.challenger_power||0)+" ед.","🔢 Госномер: "+(duel.challenger_car?.plate||"не указан"),"🚘 "+(duel.opponent_name||"Игрок 2")+": "+(duel.opponent_car?.model||"—")+" · "+(duel.opponent_power||0)+" ед.","🔢 Госномер: "+(duel.opponent_car?.plate||"не указан"),"","🏆 Победитель: "+(r.winnerName||"Ничья"),"⚡ Разница мощности: "+(r.powerDifference||0)+" ед.","💰 Выплата: "+fmt(r.payout||0),"🏦 Комиссия: "+fmt(r.fee||0)].join("\n");
+  return ["🏁 РЕЗУЛЬТАТ ДУЭЛИ №"+duel.id,"","🚘 "+(duel.challenger_name||"Игрок 1")+": "+(duel.challenger_car?.model||"—")+" · "+(duel.challenger_power||0)+" ед.","🔢 Госномер: "+(duel.challenger_car?.plate||"не указан"),"🚘 "+(duel.opponent_name||"Игрок 2")+": "+(duel.opponent_car?.model||"—")+" · "+(duel.opponent_power||0)+" ед.","🔢 Госномер: "+(duel.opponent_car?.plate||"не указан"),"","🏆 Победитель: "+(r.winnerName||"Ничья"),"⚡ Разница мощности: "+(r.powerDifference||0)+" ед.","🎮 Формат: рейтинг · без денежных ставок и выплат"].join("\n");
 }
 function streetDuelKeyboard(duel,chat,state){
   const aiRow=(state?.garage||[]).length?[[{text:"🤖 Сразиться с ИИ · бесплатно",callback_data:"ag:duel_ai"}]]:[];
   if(duel?.status==="open")return {inline_keyboard:[
-    ...(String(duel.challenger_chat_id)!==String(chat)?[[{text:"🏁 Принять бесплатный вызов",callback_data:"ag:duel_join:"+duel.id}]]:[]),
-    ...(String(duel.challenger_chat_id)===String(chat)?[[{text:"❌ Отменить бесплатный вызов",callback_data:"ag:duel_cancel:"+duel.id}]]:[]),
+    ...(String(duel.challenger_chat_id)!==String(chat)&&Number(duel.stake)<=0?[[{text:"🏁 Принять бесплатный вызов",callback_data:"ag:duel_join:"+duel.id}]]:[]),
+    ...(String(duel.challenger_chat_id)===String(chat)?[[{text:Number(duel.stake)>0?"❌ Отменить старый вызов и вернуть взнос":"❌ Отменить бесплатный вызов",callback_data:"ag:duel_cancel:"+duel.id}]]:[]),
     ...aiRow,
     [{text:"🔄 Обновить",callback_data:"ag:duel"}],[{text:"⬅️ Главное меню",callback_data:"ag:home"}]
   ]};
