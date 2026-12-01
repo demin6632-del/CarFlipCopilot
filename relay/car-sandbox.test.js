@@ -304,3 +304,29 @@ test("market filters by system, type and maximum price",()=>{
   const offers=sandbox.listPartMarket(car,{system:"engine",type:"used",maxPrice:50000});
   assert.ok(offers.every(o=>o.system==="engine"&&o.type==="used"&&o.price<=50000));
 });
+
+test("selling a removed part is one-time",()=>{
+  const car={id:"sell_once_part",mileage:100000}; sandbox.buildCar(car);
+  const part=car.sandbox.parts[0];
+  assert.equal(sandbox.actionPart(car,"remove",part.id).ok,true);
+  const first=sandbox.actionPart(car,"sell_part",part.id);
+  assert.equal(first.ok,true);
+  assert.ok(first.revenue>0);
+  assert.equal(sandbox.getPart(car,part.id),null);
+  const second=sandbox.actionPart(car,"sell_part",part.id);
+  assert.equal(second.ok,false);
+  assert.equal(second.reason,"part_missing");
+});
+
+test("selling a removed fastener is one-time",()=>{
+  const car={id:"sell_once_fastener",mileage:100000}; sandbox.buildCar(car);
+  const part=car.sandbox.parts[0], fastener=part.fasteners[0];
+  assert.equal(sandbox.actionFastener(car,"unscrew",part.id,fastener.id).ok,true);
+  const first=sandbox.actionFastener(car,"sell",part.id,fastener.id);
+  assert.equal(first.ok,true);
+  assert.ok(first.revenue>0);
+  assert.equal(sandbox.getFastener(car,part.id,fastener.id),null);
+  const second=sandbox.actionFastener(car,"sell",part.id,fastener.id);
+  assert.equal(second.ok,false);
+  assert.equal(second.reason,"fastener_missing");
+});
