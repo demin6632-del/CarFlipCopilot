@@ -198,7 +198,7 @@ async function handleMessage(m){
   const controlActions={"🚗 Рынок":"market","🌐 Общий рынок":"pmarket","🚘 Мои объявления":"pmarket_mine","🏠 Гараж":"garage","📅 Сегодня":"day","📋 Контракты":"contracts","🔢 Номера":"plates","📊 Статистика":"stats","🏦 Банк":"finance","🏆 Рейтинг игроков":"leaderboard","📦 Контейнеры":"containers","⚔️ Сражения":"battle","🏁 Уличные дуэли":"duel","🏆 Чемпионат":"championship","🏠 Главное меню":"home","⬅️ В меню":"home"};
   if(controlActions[text]) return autonomousGame.handleCallback(chat,"ag:"+controlActions[text],m.from?.first_name||"Перекуп",(c,t,extra)=>send(c,t,extra));
   if(command==="/link") return send(chat,"🔐 Для привязки нужен одноразовый код, выпущенный сайтом AUTOFLIP. Пока выдача кодов на сайте не подключена. Не отправляй пароли или коды от других сервисов.");
-  if(command.startsWith("/link ")){
+  if(text.startsWith("/link ")){
     if(m.chat?.type!=="private") return send(chat,"🔒 Для безопасности привязка разрешена только в личном чате с ботом.");
     if(!Number.isSafeInteger(m.from?.id)||m.from.id<=0) return send(chat,"Не удалось проверить Telegram-пользователя. Открой личный чат с ботом и повтори.");
     const code=text.slice(command.length).trim();
