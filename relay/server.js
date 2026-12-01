@@ -57,7 +57,12 @@ const liveDecisionSchema={
  additionalProperties:false
 };
 
-function auth(req){return token.length>0 && req.headers.authorization==="Bearer "+token}
+function auth(req){
+ if(!token)return false;
+ const supplied=Buffer.from(String(req.headers.authorization||""));
+ const expected=Buffer.from("Bearer "+token);
+ return supplied.length===expected.length&&crypto.timingSafeEqual(supplied,expected);
+}
 function log(){console.log(new Date().toISOString(),...arguments)}
 function setAiStatus(message){lastAiStatus=String(message||"");broadcast({type:"ai_status",message:lastAiStatus});}
 
