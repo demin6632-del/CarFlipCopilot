@@ -1,12 +1,11 @@
 name: Android app build
 on:
-  push:
-    branches: ["legal-hardening-virtual-economy"]
   pull_request:
     branches: ["main"]
 jobs:
   android-build:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@v4
