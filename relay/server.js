@@ -230,9 +230,33 @@ const server=http.createServer((req,res)=>{
  res.writeHead(404);res.end("not found");
 });
 
+function controlFrame(opcode,payload=Buffer.alloc(0)){
+ const p=Buffer.from(payload);
+ if(p.length>125)throw new Error("websocket control frame too large");
+ return Buffer.concat([Buffer.from([128|opcode,p.length]),p]);
+}
+function rejectUpgrade(socket,status="400 Bad Request"){
+ try{socket.write("HTTP/1.1 "+status+"\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")}catch{}
+ socket.destroy();
+}
+function allowedWebSocketOrigin(req){
+ const origin=req.headers.origin;
+ if(!origin)return true; // Native Android client does not send Origin.
+ let parsed;
+ try{parsed=new URL(origin)}catch{return false}
+ const configured=String(process.env.WS_ALLOWED_ORIGINS||"").split(",").map(x=>x.trim()).filter(Boolean);
+ if(configured.length)return configured.includes(parsed.origin);
+ return parsed.host.toLowerCase()===String(req.headers.host||"").toLowerCase();
+}
 server.on("upgrade",(req,socket)=>{
- if(req.url!=="/ws"||!auth(req)){log("WS REJECT",req.url,"auth="+auth(req));socket.destroy();return}
  const key=req.headers["sec-websocket-key"];
+ const validKey=typeof key==="string" && Buffer.from(key,"base64").length===16;
+ const upgrade=String(req.headers.upgrade||"").toLowerCase()==="websocket";
+ const connection=String(req.headers.connection||"").toLowerCase().split(",").map(x=>x.trim()).includes("upgrade");
+ if(req.url!=="/ws"||!auth(req)){log("WS REJECT",req.url,"auth="+auth(req));return rejectUpgrade(socket,"401 Unauthorized")}
+ if(!upgrade||!connection||req.headers["sec-websocket-version"]!=="13"||!validKey||!allowedWebSocketOrigin(req)){
+  log("WS REJECT invalid handshake/origin");return rejectUpgrade(socket);
+ }
  const accept=crypto.createHash("sha1").update(key+"258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
  socket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: "+accept+"\r\n\r\n");
  socket._buf=Buffer.alloc(0);clients.add(socket);
@@ -240,50 +264,77 @@ server.on("upgrade",(req,socket)=>{
  broadcast({type:"ai_status",message:"Relay build "+BUILD_ID+" подключён"});
  socket.on("error",e=>log("WS SOCKET ERROR",e&&e.stack||e));
  socket.on("data",buf=>{
+  if(socket.destroyed)return;
+  if(socket._buf.length+buf.length>2*1024*1024){log("WS REJECT oversized buffer");clients.delete(socket);return socket.destroy()}
   socket._buf=Buffer.concat([socket._buf,buf]);
   while(socket._buf.length>=2){
-   const b1=socket._buf[0],b2=socket._buf[1],masked=!!(b2&128);let len=b2&127,off=2;
-   if(len===126){if(socket._buf.length<4)return;len=socket._buf.readUInt16BE(2);off=4}
-   else if(len===127){if(socket._buf.length<10)return;len=Number(socket._buf.readBigUInt64BE(2));off=10}
-   if(masked)off+=4;if(socket._buf.length<off+len)return;
+   const b1=socket._buf[0],b2=socket._buf[1];
+   const fin=!!(b1&128),rsv=b1&112,opcode=b1&15,masked=!!(b2&128);
+   if(!fin||rsv!==0||!masked){clients.delete(socket);return socket.destroy()}
+   let len=b2&127,off=2;
+   if(len===126){if(socket._buf.length<4)return;len=socket._buf.readUInt16BE(2);off=4;if(len<126){clients.delete(socket);return socket.destroy()}}
+   else if(len===127){
+    if(socket._buf.length<10)return;
+    const big=socket._buf.readBigUInt64BE(2);
+    if(big<65536n||big>1048576n){clients.delete(socket);return socket.destroy()}
+    len=Number(big);off=10;
+   }
+   const control=opcode>=8;
+   if(len>1048576|| (control&&len>125) || ![1,8,9,10].includes(opcode)){clients.delete(socket);return socket.destroy()}
+   if(socket._buf.length<off+4+len)return;
+   const mask=socket._buf.subarray(off,off+4);off+=4;
    const payload=Buffer.from(socket._buf.subarray(off,off+len));
-   if(masked){const m=socket._buf.subarray(off-4,off);for(let i=0;i<payload.length;i++)payload[i]^=m[i%4]}
+   for(let i=0;i<payload.length;i++)payload[i]^=mask[i%4];
    socket._buf=socket._buf.subarray(off+len);
-   if((b1&15)===8){clients.delete(socket);socket.end();return}
-   if((b1&15)===9){socket.write(Buffer.from([138,0]));continue}
-   if((b1&15)===10)continue;
-   if((b1&15)!==1)continue;
+   if(opcode===8){clients.delete(socket);try{socket.write(controlFrame(8,payload.subarray(0,125)))}catch{};socket.end();return}
+   if(opcode===9){try{socket.write(controlFrame(10,payload))}catch{};continue}
+   if(opcode===10)continue;
    try{
-    const msg=JSON.parse(payload.toString());
+    const msg=JSON.parse(payload.toString("utf8"));
+    if(!msg||typeof msg!=="object"||Array.isArray(msg)||typeof msg.type!=="string")continue;
     if(msg.type==="state"){
       latest=msg;
       latest.received_at=Date.now();
       log("STATE balance="+msg.balance+" garage="+msg.garage+" ocr="+String(msg.ocr||"").length);
-      // Состояние из Telegram user-session уже является серверным источником истины.
-      // Android/ML Kit здесь больше не используется: бот полностью работает без APK.
     }
-    if(msg.type==="frame"){latestFrame=msg.jpegBase64||null;lastFrameAt=Date.now();log("FRAME received bytes="+Buffer.byteLength(latestFrame||"","base64"));setAiStatus("Кадр получен relay • запускаю анализ");}
     if(msg.type==="frame"){
+      const encoded=String(msg.jpegBase64||"");
+      if(encoded.length>1400000)continue;
+      latestFrame=encoded||null;lastFrameAt=Date.now();
+      log("FRAME received bytes="+Buffer.byteLength(latestFrame||"","base64"));
+      setAiStatus("Кадр получен relay • запускаю анализ");
       if(!latest?.ocr || Date.now()-Number(latest.received_at||0)>5000) setImmediate(analyzeLiveFrame);
     }
     if(msg.type==="attachment_start"){
+      const id=String(msg.id||"");
+      const size=Number(msg.size);
+      if(!/^[a-f0-9-]{36}$/i.test(id)||uploads.has(id)||uploads.size>=30||
+         !Number.isFinite(size)||size>50*1024*1024||size< -1)continue;
       const file=path.join(uploadDir,crypto.randomUUID()+"_"+safeName(msg.name));
-      uploads.set(msg.id,{id:msg.id,name:msg.name,mime:msg.mime,size:msg.size,time:msg.time,chunks:0,complete:false,file});
+      uploads.set(id,{id,name:safeName(msg.name),mime:String(msg.mime||"application/octet-stream").slice(0,120),size,time:Date.now(),chunks:0,receivedBytes:0,complete:false,file});
       fs.writeFileSync(file,Buffer.alloc(0));
     }
     if(msg.type==="attachment_chunk"){
-      const u=uploads.get(msg.id);
-      if(u&&u.chunks<2000){
-       const chunk=Buffer.from(msg.data||"","base64");
-       if(fs.statSync(u.file).size+chunk.length<=50*1024*1024)fs.appendFileSync(u.file,chunk);
-       u.chunks++;
+      const u=uploads.get(String(msg.id||""));
+      if(u&&!u.complete&&u.chunks<1200){
+       const encoded=String(msg.data||"");
+       if(encoded.length>70000||!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(encoded))continue;
+       const chunk=Buffer.from(encoded,"base64");
+       const next=u.receivedBytes+chunk.length;
+       if(next>50*1024*1024||(u.size>=0&&next>u.size)){try{fs.unlinkSync(u.file)}catch{};uploads.delete(u.id);continue}
+       fs.appendFileSync(u.file,chunk);u.receivedBytes=next;u.chunks++;
       }
     }
     if(msg.type==="attachment_end"){
-      const u=uploads.get(msg.id);if(u){u.complete=true;broadcast({type:"attachment_received",id:u.id,name:u.name,mime:u.mime,size:u.size,time:Date.now()},socket);analyzeAttachment(u)}
+      const u=uploads.get(String(msg.id||""));
+      if(u&&!u.complete&&(u.size<0||u.receivedBytes===u.size)){
+       u.complete=true;u.time=Date.now();
+       broadcast({type:"attachment_received",id:u.id,name:u.name,mime:u.mime,size:u.receivedBytes,time:Date.now()},socket);
+       analyzeAttachment(u);
+      }else if(u){try{fs.unlinkSync(u.file)}catch{};uploads.delete(u.id)}
     }
     broadcast(msg,socket);
-   }catch{}
+   }catch(e){log("WS MESSAGE ERROR",String(e.message||e).slice(0,160))}
   }
  });
  socket.on("close",()=>{clients.delete(socket);log("WS SOCKET CLOSED clients="+clients.size)});
