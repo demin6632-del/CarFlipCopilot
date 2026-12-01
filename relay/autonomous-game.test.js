@@ -528,3 +528,19 @@ test("full autonomous trading loop keeps economy consistent", () => {
   assert.ok(s.contracts.find(x => x.id === "profit_300k").completed);
   assert.ok(s.player.balance > startBalance);
 });
+
+
+test("street duels use a 50,000 virtual-currency stake", () => {
+  assert.equal(game.STREET_DUEL_STAKE, 50000);
+});
+
+test("paid virtual-currency containers and battles remain enabled", () => {
+  const fs = require("node:fs");
+  const source = fs.readFileSync(require.resolve("./autonomous-game"), "utf8");
+  assert.match(source, /price:150000/);
+  assert.match(source, /price:400000/);
+  assert.match(source, /price:900000/);
+  assert.match(source, /container_battle_prize/);
+  assert.match(source, /street_duel_prize/);
+  assert.match(source, /STREET_DUEL_STAKE=50000/);
+});

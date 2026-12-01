@@ -883,7 +883,7 @@ function battleKeyboard(battle,chat) {
     [{text:"📦 Контейнеры",callback_data:"ag:containers"}]
   ]};
 }
-async function createContainerBattle(chat,name) {
+async function createContainerBattle(chat,name,callbackId) {
   const p=db(); if(!p) throw new Error("DATABASE_URL не настроен");
   const pool=await p;
   const client=await pool.connect();
@@ -895,6 +895,8 @@ async function createContainerBattle(chat,name) {
     const profile=await client.query("SELECT state FROM autonomous_game_state WHERE chat_id=$1 FOR UPDATE",[String(chat)]);
     if(!profile.rowCount){await client.query("ROLLBACK");return {ok:false,reason:"no_profile"};}
     const state=profile.rows[0].state;
+    state.processedCallbacks=Array.isArray(state.processedCallbacks)?state.processedCallbacks:[];
+    if(callbackId&&state.processedCallbacks.includes(String(callbackId))){await client.query("ROLLBACK");return {ok:false,reason:"duplicate"};}
     if(Number(state.player?.balance||0)<100000){await client.query("ROLLBACK");return {ok:false,reason:"money"};}
     state.player.balance-=100000;
     state.transactions=Array.isArray(state.transactions)?state.transactions:[];
@@ -1369,20 +1371,20 @@ async function streetDuelChampionshipText(chat){
       SELECT challenger_chat_id AS chat_id,challenger_name AS name,is_draw,
         (winner_chat=challenger_chat_id) AS won,
         (NOT is_draw AND winner_chat IS DISTINCT FROM challenger_chat_id) AS lost,
-        CASE WHEN is_draw THEN 0 WHEN winner_chat=challenger_chat_id THEN payout_amount-stake ELSE -stake END AS net
+        CASE WHEN winner_chat=challenger_chat_id THEN 3 WHEN is_draw THEN 1 ELSE 0 END AS points
       FROM finished
       UNION ALL
       SELECT opponent_chat_id AS chat_id,opponent_name AS name,is_draw,
         (winner_chat=opponent_chat_id) AS won,
         (NOT is_draw AND winner_chat IS DISTINCT FROM opponent_chat_id) AS lost,
-        CASE WHEN is_draw THEN 0 WHEN winner_chat=opponent_chat_id THEN payout_amount-stake ELSE -stake END AS net
+        CASE WHEN winner_chat=opponent_chat_id THEN 3 WHEN is_draw THEN 1 ELSE 0 END AS points
       FROM finished WHERE opponent_chat_id IS NOT NULL
     ),
     ranked AS (
       SELECT chat_id,MAX(name) AS name,COUNT(*)::integer AS duels,
         SUM(won::integer)::integer AS wins,SUM(lost::integer)::integer AS losses,
-        SUM(is_draw::integer)::integer AS draws,SUM(net)::bigint AS net_profit,
-        ROW_NUMBER() OVER(ORDER BY SUM(won::integer) DESC,SUM(net) DESC,COUNT(*) DESC,MAX(name)) AS place
+        SUM(is_draw::integer)::integer AS draws,SUM(points)::integer AS points,
+        ROW_NUMBER() OVER(ORDER BY SUM(points) DESC,SUM(won::integer) DESC,COUNT(*) DESC,MAX(name)) AS place
       FROM participants GROUP BY chat_id
     )
     SELECT * FROM ranked ORDER BY place
@@ -1393,11 +1395,11 @@ async function streetDuelChampionshipText(chat){
   const lines=rows.slice(0,10).map(r=>
     (r.place<=3?["🥇","🥈","🥉"][Number(r.place)-1]:String(r.place)+".")+" "+String(r.name||"Перекуп").slice(0,22)+
     "\\n   🏁 "+r.wins+" побед · "+r.losses+" поражений · "+r.draws+" ничьих"+
-    "\\n   📈 "+(Number(r.net_profit)>=0?"+":"")+fmt(r.net_profit)
+    "\\n   ⭐ "+r.points+" очков"
   );
   const own=rows.find(r=>String(r.chat_id)===String(chat));
   lines.push("");
-  if(own)lines.push("Твоя позиция: №"+own.place+" · "+own.wins+" побед · "+(Number(own.net_profit)>=0?"+":"")+fmt(own.net_profit));
+  if(own)lines.push("Твоя позиция: №"+own.place+" · "+own.wins+" побед · "+own.points+" очков");
   else lines.push("Ты ещё не участвовал в дуэлях этого сезона.");
   lines.push("Участников сезона: "+rows.length);
   return "🏆 ЧЕМПИОНАТ AUTOFLIP\\nСезон: "+month+"\\n\\n"+lines.join("\\n");
@@ -1465,25 +1467,25 @@ async function handleCallback(chat,data,firstName,sendFn,answerFn,callbackId) {
   if(action==="duel_ai"){
     const result=await createStreetDuelAI(chat,firstName,callbackId),state=await load(chat,firstName);
     const openDuel=await getOpenStreetDuel();
-    const messages={no_profile:"Сначала открой игру командой /start.",no_car:"В гараже нет автомобиля для гонки. Сначала купи машину.",money:"Для дуэли с ИИ нужно 50 000 ₽.",duplicate:"Эта дуэль уже обработана. Открой раздел дуэлей ещё раз."};
+    const messages={no_profile:"Сначала открой игру командой /start.",no_car:"В гараже нет автомобиля для гонки. Сначала купи машину.",duplicate:"Эта дуэль уже обработана. Открой раздел дуэлей ещё раз."};
     const text=result.ok?streetDuelText(result.duel,chat):"⚠️ "+(messages[result.reason]||"Не удалось начать дуэль с ИИ.");
     await screen(sendFn,chat,state,text,streetDuelKeyboard(openDuel,chat,state));return true;
   }
   if(action==="duel_create"){
     const result=await createStreetDuel(chat,firstName,id),duel=result.duel||await getOpenStreetDuel(),state=await load(chat,firstName);
-    const messages={exists:"Уже есть открытый вызов. Дождись его завершения.",no_profile:"Сначала открой игру командой /start.",car:"Эта машина уже не в гараже.",money:"Для вызова нужно 50 000 ₽."};
-    await sendFn(chat,result.ok?"🏁 Вызов создан! 50 000 ₽ списаны и зарезервированы.":"⚠️ "+(messages[result.reason]||"Не удалось создать вызов."),{reply_markup:streetDuelKeyboard(duel,chat,state)});return true;
+    const messages={exists:"Уже есть открытый вызов. Дождись его завершения.",no_profile:"Сначала открой игру командой /start.",car:"Эта машина уже не в гараже."};
+    await sendFn(chat,result.ok?"🏁 Бесплатный вызов создан! Денежные ставки и выплаты отключены.":"⚠️ "+(messages[result.reason]||"Не удалось создать вызов."),{reply_markup:streetDuelKeyboard(duel,chat,state)});return true;
   }
   if(action==="duel_cancel"){
     const result=await cancelStreetDuel(chat,id),state=await load(chat,firstName);
     const duel=result.duel||await getOpenStreetDuel()||await getStreetDuelForPlayer(chat);
-    const message=result.ok?"✅ Вызов отменён. Ставка 50 000 ₽ возвращена.":(result.reason==="owner"?"⚠️ Отменить вызов может только его создатель.":"⚠️ Этот вызов уже закрыт.");
+    const message=result.ok?"✅ Вызов отменён. Если это был старый платный вызов, ставка возвращена.":(result.reason==="owner"?"⚠️ Отменить вызов может только его создатель.":"⚠️ Этот вызов уже закрыт.");
     await sendFn(chat,message,{reply_markup:streetDuelKeyboard(duel,chat,state)});return true;
   }
   if(action==="duel_join"){
     const result=await joinStreetDuel(chat,firstName,id),state=await load(chat,firstName);
     const duel=result.duel||await getOpenStreetDuel()||await getStreetDuelForPlayer(chat);
-    const messages={closed:"Этот вызов уже завершён.",self:"Нельзя принять собственный вызов.",no_profile:"Сначала открой игру командой /start.",no_car:"В гараже нет автомобиля для гонки.",money:"Недостаточно денег для ставки 50 000 ₽."};
+    const messages={closed:"Этот вызов уже завершён.",legacy_refunded:"Это был старый платный вызов. Он отменён, взнос создателю возвращён. Создай новую бесплатную дуэль.",self:"Нельзя принять собственный вызов.",no_profile:"Сначала открой игру командой /start.",no_car:"В гараже нет автомобиля для гонки."};
     await screen(sendFn,chat,state,result.ok?streetDuelText(result.duel,chat):"⚠️ "+(messages[result.reason]||"Не удалось принять вызов."),streetDuelKeyboard(duel,chat,state));return true;
   }
   if(action==="battle"||action==="battle_results"){
@@ -1492,7 +1494,7 @@ async function handleCallback(chat,data,firstName,sendFn,answerFn,callbackId) {
     return true;
   }
   if(action==="battle_create"){
-    const result=await createContainerBattle(chat,firstName);
+    const result=await createContainerBattle(chat,firstName,callbackId);
     const battle=result.battle||await getContainerBattle();
     await sendFn(chat,result.ok?"✅ Комната создана. Приглашай других игроков!": "⚠️ Уже есть открытая комната. Можно присоединиться к ней.",{reply_markup:battleKeyboard(battle,chat)});
     return true;
@@ -1500,8 +1502,8 @@ async function handleCallback(chat,data,firstName,sendFn,answerFn,callbackId) {
   if(action==="battle_join"){
     const result=await joinContainerBattle(chat,firstName,id);
     const battle=result.battle||await getContainerBattle();
-    const messages={closed:"Комната уже закрыта.",joined:"Ты уже участник этой комнаты.",full:"В комнате уже 10 участников.",other_room:"Ты уже записан в другую открытую битву.",no_profile:"Сначала открой игру командой /start.",money:"Недостаточно денег для взноса."};
-    await sendFn(chat,result.ok?"⚔️ Ты вступил в битву! Взнос 100 000 ₽ списан.": "⚠️ "+(messages[result.reason]||"Не удалось вступить."),{reply_markup:battleKeyboard(battle,chat)});
+    const messages={closed:"Комната уже закрыта.",joined:"Ты уже участник этой комнаты.",full:"В комнате уже 10 участников.",other_room:"Ты уже записан в другую открытую битву.",no_profile:"Сначала открой игру командой /start."};
+    await sendFn(chat,result.ok?"⚔️ Ты вступил в бесплатную битву! Денежных взносов и призов нет.": "⚠️ "+(messages[result.reason]||"Не удалось вступить."),{reply_markup:battleKeyboard(battle,chat)});
     return true;
   }
   if(action==="battle_start"){
@@ -1825,9 +1827,19 @@ async function handleCallback(chat,data,firstName,sendFn,answerFn,callbackId) {
       if(!c)return {text:"⚠️ Машина уже не в гараже.",markup:garageKeyboard(state)};
       const bits=String(id||"").split("|");
       sandbox.buildCar(c);
+      // Preview on an isolated copy so insufficient funds cannot leave a
+      // partially-mutated car state behind.
+      const previewCar=JSON.parse(JSON.stringify(c));
+      const preview=sandbox.actionFastener(previewCar,bits[1],bits[2],bits[3]);
+      if(!preview.ok){
+        const currentPart=sandbox.getPart(c,bits[2]);
+        return {text:"⚠️ "+(preview.reason==="already_removed"?"Крепёж уже снят.":preview.reason==="already_installed"?"Крепёж уже установлен.":preview.reason==="remove_first"?"Сначала сними крепёж.":"Операция с крепежом невозможна."),markup:sandboxFastenersKeyboard(c,currentPart)};
+      }
+      if(Number(preview.cost||0)>Number(state.player.balance||0))
+        return {text:"❌ Не хватает игровых денег на эту операцию.",markup:sandboxFastenersKeyboard(c,sandbox.getPart(c,bits[2]))};
       const result=sandbox.actionFastener(c,bits[1],bits[2],bits[3]);
       const part=sandbox.getPart(c,bits[2]);
-      if(!result.ok)return {text:"⚠️ "+(result.reason==="already_removed"?"Крепёж уже снят.":result.reason==="already_installed"?"Крепёж уже установлен.":result.reason==="remove_first"?"Сначала сними крепёж.":"Операция с крепежом невозможна."),markup:sandboxFastenersKeyboard(c,part)};
+      if(!result.ok)return {text:"⚠️ Операция уже недоступна. Обнови экран.",markup:sandboxFastenersKeyboard(c,part)};
       if(result.cost)addTx(state,"sandbox_fastener_"+bits[1],-result.cost,"Крепёж");
       if(result.revenue)addTx(state,"sandbox_fastener_sell",result.revenue,"Продажа крепежа");
       return {text:"✅ Крепёж обработан.\n\n"+sandboxFastenerText(result.fastener),markup:sandboxFastenersKeyboard(c,part)};
@@ -1838,11 +1850,18 @@ async function handleCallback(chat,data,firstName,sendFn,answerFn,callbackId) {
       const part=sandbox.getPart(c,bits[1]);
       const op=bits[2];
       if(!part)return {text:"⚠️ Деталь не найдена.",markup:sandboxSystemsKeyboard(c)};
-      const result=sandbox.actionPart(c,op,part.id);
-      if(!result.ok){
+      // Simulate first: paid actions are committed only after the balance
+      // check, so a failed payment cannot grant an upgrade for free.
+      const previewCar=JSON.parse(JSON.stringify(c));
+      const preview=sandbox.actionPart(previewCar,op,part.id);
+      if(!preview.ok){
         const reasons={part_removed:"Деталь уже снята.",remove_first:"Сначала сними деталь с автомобиля.",part_missing:"Деталь не найдена.",unknown_action:"Операция неизвестна."};
-        return {text:"⚠️ "+(reasons[result.reason]||"Операция невозможна."),markup:sandboxPartKeyboard(c,part)};
+        return {text:"⚠️ "+(reasons[preview.reason]||"Операция невозможна."),markup:sandboxPartKeyboard(c,part)};
       }
+      if(Number(preview.cost||0)>Number(state.player.balance||0))
+        return {text:"❌ Не хватает игровых денег на эту операцию.",markup:sandboxPartKeyboard(c,part)};
+      const result=sandbox.actionPart(c,op,part.id);
+      if(!result.ok)return {text:"⚠️ Операция уже недоступна. Обнови экран.",markup:sandboxPartKeyboard(c,part)};
       if(result.cost)addTx(state,"sandbox_"+op,-result.cost,op+" "+part.name);
       if(result.revenue)addTx(state,"sandbox_"+op,result.revenue,op+" "+part.name);
       return {text:"✅ ОПЕРАЦИЯ ВЫПОЛНЕНА\n\n"+sandboxPartText(part)+"\n\n⏱ Время: "+result.time+" ч"+(result.warning?"\n⚠️ История зафиксировала вмешательство.":""),markup:sandboxPartKeyboard(c,part)};
@@ -1851,8 +1870,13 @@ async function handleCallback(chat,data,firstName,sendFn,answerFn,callbackId) {
       if(!c)return {text:"⚠️ Машина уже не в гараже.",markup:garageKeyboard(state)};
       const bits=String(id||"").split("|");
       const op=bits[1];
+      const previewCar=JSON.parse(JSON.stringify(c));
+      const preview=sandbox.applyGlobalAction(previewCar,op);
+      if(!preview.ok)return {text:"⚠️ Операция невозможна.",markup:sandboxSystemsKeyboard(c)};
+      if(Number(preview.cost||0)>Number(state.player.balance||0))
+        return {text:"❌ Не хватает игровых денег на эту операцию.",markup:sandboxSystemsKeyboard(c)};
       const result=sandbox.applyGlobalAction(c,op);
-      if(!result.ok)return {text:"⚠️ Операция невозможна.",markup:sandboxSystemsKeyboard(c)};
+      if(!result.ok)return {text:"⚠️ Операция уже недоступна. Обнови экран.",markup:sandboxSystemsKeyboard(c)};
       if(result.cost)addTx(state,"sandbox_"+op,-result.cost,"Глобальная операция: "+op);
       return {text:"🛠 ГЛОБАЛЬНАЯ ОПЕРАЦИЯ\n\nОперация: "+op+"\n⏱ Время: "+result.time+" ч\n💵 Расход: "+fmt(result.cost||0),markup:sandboxSystemsKeyboard(c)};
     }

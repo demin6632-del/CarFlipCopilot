@@ -189,6 +189,9 @@ async function registerBotCommands(){
 }
 async function handleMessage(m){
   const chat=m?.chat?.id;if(chat==null)return;
+  if(m?.chat?.type!=="private"){
+    return send(chat,"🔒 AUTOFLIP работает только в личном чате с ботом. Открой бота напрямую, чтобы продолжить игру.");
+  }
   const text=String(m.text||"").trim();
   const command=text.split(/\s/,1)[0].split("@")[0].toLowerCase();
   const controlActions={"🚗 Рынок":"market","🏠 Гараж":"garage","📅 Сегодня":"day","📋 Контракты":"contracts","🔢 Номера":"plates","📊 Статистика":"stats","🏦 Банк":"finance","🏆 Рейтинг игроков":"leaderboard","📦 Контейнеры":"containers","⚔️ Сражения":"battle","🏁 Уличные дуэли":"duel","🏆 Чемпионат":"championship","🏠 Главное меню":"home","⬅️ В меню":"home"};
@@ -201,7 +204,13 @@ async function handleMessage(m){
   return autonomousGame.handleText(chat,text,m.from?.first_name||"Перекуп",(c,t,extra)=>send(c,t,extra));
 }
 async function handleCallback(q, acknowledged=false){
-  const chat=q?.message?.chat?.id,data=String(q?.data||"");if(chat==null)return;
+  const messageChat=q?.message?.chat;
+  const chat=messageChat?.id,data=String(q?.data||"");
+  if(messageChat?.type!=="private"){
+    if(!acknowledged){try{await tg("answerCallbackQuery",{callback_query_id:q?.id,text:"AUTOFLIP доступен только в личном чате с ботом.",show_alert:true});}catch{}}
+    return;
+  }
+  if(chat==null)return;
   if(!acknowledged){try{await tg("answerCallbackQuery",{callback_query_id:q.id});}catch{}}
   if(!data.startsWith("ag:"))return;
   return autonomousGame.handleCallback(chat,data,q.from?.first_name||"Перекуп",(c,t,extra)=>send(c,t,extra),()=>Promise.resolve(),q.id);
@@ -210,8 +219,14 @@ async function processUpdate(update){
   if(!update||typeof update!=="object")return false;
   // Сразу убираем индикатор ожидания Telegram, не дожидаясь очереди чата/БД.
   if(update.callback_query?.id){
-    try{await tg("answerCallbackQuery",{callback_query_id:update.callback_query.id});}
-    catch(e){console.log("CALLBACK ACK WARNING:",e?.message||e);}
+    const callbackChat=update.callback_query?.message?.chat;
+    const isPrivate=callbackChat?.type==="private";
+    try{
+      await tg("answerCallbackQuery",{
+        callback_query_id:update.callback_query.id,
+        ...(!isPrivate?{text:"AUTOFLIP доступен только в личном чате с ботом.",show_alert:true}:{})
+      });
+    }catch(e){console.log("CALLBACK ACK WARNING:",e?.message||e);}
   }
   const chat=update.callback_query?.message?.chat?.id??update.message?.chat?.id??"global";
   return enqueueChatUpdate(chat,async()=>{

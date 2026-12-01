@@ -35,17 +35,33 @@ class LiveBridge(
     fun token(): String = prefs.getString("token", "") ?: ""
     fun isConnected(): Boolean = connected
 
+    private fun remoteSharingEnabled(): Boolean = prefs.getBoolean("remote_sharing_enabled", false)
+    private fun remoteFramesEnabled(): Boolean = remoteSharingEnabled() && prefs.getBoolean("remote_frames_enabled", false)
+
     fun start() {
         stopped = false
+        if (!remoteSharingEnabled()) {
+            connected = false
+            prefs.edit().putBoolean("connected", false).apply()
+            onStatus(false)
+            return
+        }
         connectNow()
     }
 
     private fun connectNow() {
         if (stopped || connected || reconnectScheduled) return
-        val u = url()
-        if (u.isBlank()) {
+        if (!remoteSharingEnabled()) {
+            connected = false
             prefs.edit().putBoolean("connected", false).apply()
             onStatus(false)
+            return
+        }
+        val u = url()
+        if (u.isBlank() || !u.startsWith("wss://", ignoreCase = true)) {
+            prefs.edit().putBoolean("connected", false).apply()
+            onStatus(false)
+            CopilotState.addEvent(context, "LIVE • подключение отклонено • требуется защищённый адрес wss://")
             return
         }
         reconnectScheduled = false
@@ -67,6 +83,10 @@ class LiveBridge(
                 .build()
             socket = client!!.newWebSocket(request, object : WebSocketListener() {
                 override fun onOpen(ws: WebSocket, response: Response) {
+                    if (!remoteSharingEnabled() || stopped) {
+                        ws.close(1000, "remote sharing disabled")
+                        return
+                    }
                     connected = true
                     prefs.edit().putBoolean("connected", true).apply()
                     onStatus(true)
@@ -81,6 +101,7 @@ class LiveBridge(
                 }
 
                 override fun onMessage(ws: WebSocket, text: String) {
+                    if (!remoteSharingEnabled() || stopped) return
                     try {
                         val o = JSONObject(text)
                         when (o.optString("type")) {
@@ -149,7 +170,7 @@ class LiveBridge(
     }
 
     fun sendState(text: String, v: VehicleSnapshot, balance: Long?, garage: Int, screen: String = "", event: String? = null, action: String? = null, contract: String? = null, resources: Map<String, Long> = emptyMap()) {
-        if (!connected) return
+        if (!connected || !remoteSharingEnabled()) return
         send(JSONObject()
             .put("type", "state")
             .put("time", System.currentTimeMillis())
@@ -175,7 +196,7 @@ class LiveBridge(
     }
 
     fun sendFrame(bitmap: Bitmap) {
-        if (!connected) return
+        if (!connected || !remoteFramesEnabled()) return
         val now = System.currentTimeMillis()
         if (now - lastFrameSent < 1800L) return
         lastFrameSent = now
@@ -191,7 +212,7 @@ class LiveBridge(
     }
 
     fun sendAttachment(uri: Uri): Boolean {
-        if (!connected) return false
+        if (!connected || !remoteSharingEnabled()) return false
         return try {
             val resolver = context.contentResolver
             val mime = resolver.getType(uri) ?: "application/octet-stream"
@@ -228,6 +249,7 @@ class LiveBridge(
     }
 
     private fun send(value: String) {
+        if (stopped || !connected || !remoteSharingEnabled()) return
         socket?.send(value)
     }
 
@@ -242,5 +264,6 @@ class LiveBridge(
         client?.dispatcher?.cancelAll()
         client?.connectionPool?.evictAll()
         client = null
+        reconnectExecutor.shutdownNow()
     }
 }
