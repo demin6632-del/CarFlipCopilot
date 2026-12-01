@@ -59,3 +59,14 @@ A second pass over `relay/autonomous-game.js` confirms that the current state tr
 ### Rollout gate
 
 The webhook backend remains **not implemented and not deployable** until the above paths are covered. In particular, callback-query deduplication alone must not be described as Telegram-update idempotency. The current Worker PR remains a scaffold only.
+
+
+## Follow-up implementation: stateful callback journal (2026-12-01)
+
+- `autonomous-game.js` now initializes the delivery journal/outbox schema from `init()`.
+- `withState()` accepts an optional `updateContext` and claims `(bot_key, update_id)` using the same PostgreSQL client/transaction that locks and persists the player's state, economy ledger, and vehicle plate registry.
+- `handleCallback()` accepts an optional seventh `updateContext` argument and passes it through the two pending-marketplace state callbacks and the main stateful callback transaction.
+- This is a partial integration only. The caller must supply a trusted `{ botKey, updateId, updateKind }` context. The current Telegram dispatcher does not yet supply it.
+- Marketplace cancellation, marketplace listing creation from text, container battles, street duels, and other service-owned transactions still bypass this `withState()` boundary.
+- Callback response messages are still sent after the game transaction, not through the outbox. A process crash after commit but before send can leave the player without a response; retrying the same update is then deduplicated and will not automatically recreate that response.
+- Do not enable webhook mode based on this partial coverage. Next work must wire the update context from the Telegram dispatcher and route all remaining state-changing paths plus outbound messages through transaction-aware services/outbox.
