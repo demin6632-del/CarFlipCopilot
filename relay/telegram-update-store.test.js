@@ -126,3 +126,9 @@ test("duplicate update skips game handler and rolls back read transaction", asyn
   assert.ok(events.includes("ROLLBACK"));
   assert.ok(!events.includes("COMMIT"));
 });
+
+test("rejects coercible but invalid update ids", () => {
+  for (const value of [null, undefined, true, false, "", " ", "01", "1.0", "1e2", {}, []]) {
+    assert.throws(() => validateUpdateId(value), /non-negative safe integer/);
+  }
+});
