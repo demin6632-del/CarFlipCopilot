@@ -48,7 +48,10 @@ function makePool({ linked = false } = {}) {
       if (query.startsWith("SELECT state FROM autonomous_game_state")) {
         return { rowCount: 1, rows: [{ state: {
           player: { name: "Player", level: 4, xp: 120, respect: 8, balance: 3450000, garageCapacity: 5, secret: "do-not-return" },
-          garage: [{ id: "car-1" }, { id: "car-2" }],
+          garage: [
+            { id: "car-1", model: "Lada Vesta 1.6", year: 2019, plate: "А123ВС 77", mileage: 85000, buyPrice: 700000, marketPrice: 900000, condition: 94, damage: 1, repairCost: 25000, marketplaceListingId: null, hiddenDefects: 2, risk: 0.8, targetSale: 950000 },
+            { id: "car-2", model: "Toyota Camry 2.5", year: 2015, plate: "В456ЕК 99", mileage: 120000, buyPrice: 1400000, marketPrice: 1800000, condition: 88, damage: 2, repairCost: 50000, marketplaceListingId: "listing-1", hiddenDefects: 1, risk: 0.7, targetSale: 1900000 }
+          ],
           transactions: [{ amount: 999999999 }]
         } }] };
       }
@@ -233,8 +236,8 @@ test("garage endpoint returns only the safe vehicle summary fields", async () =>
     assert.deepEqual(body, {
       ok: true,
       garage: [
-        { id: "car-1", model: "Автомобиль", year: null, plate: "", mileage: 0, buyPrice: 0, marketPrice: 0, condition: 0, damage: 0, repairCost: 0, listed: false },
-        { id: "car-2", model: "Автомобиль", year: null, plate: "", mileage: 0, buyPrice: 0, marketPrice: 0, condition: 0, damage: 0, repairCost: 0, listed: false }
+        { id: "car-1", model: "Lada Vesta 1.6", year: 2019, plate: "А123ВС 77", mileage: 85000, buyPrice: 700000, marketPrice: 900000, condition: 94, damage: 1, repairCost: 25000, listed: false },
+        { id: "car-2", model: "Toyota Camry 2.5", year: 2015, plate: "В456ЕК 99", mileage: 120000, buyPrice: 1400000, marketPrice: 1800000, condition: 88, damage: 2, repairCost: 50000, listed: true }
       ]
     });
     assert.equal(JSON.stringify(body).includes("do-not-return"), false);
