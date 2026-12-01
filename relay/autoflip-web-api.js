@@ -73,19 +73,23 @@ function readJson(req) {
   });
 }
 
+function nonNegativeSafeInteger(value, fallback = 0) {
+  return Number.isSafeInteger(value) && value >= 0 ? value : fallback;
+}
+
 function garageDto(state) {
   if (!state || typeof state !== "object" || !Array.isArray(state.garage)) return [];
   return state.garage.slice(0, 100).map((car) => ({
     id: typeof car?.id === "string" ? car.id.slice(0, 80) : "",
     model: typeof car?.model === "string" ? car.model.slice(0, 100) : "Автомобиль",
-    year: Number.isSafeInteger(car?.year) ? car.year : null,
+    year: Number.isSafeInteger(car?.year) && car.year >= 1886 && car.year <= 2100 ? car.year : null,
     plate: typeof car?.plate === "string" ? car.plate.slice(0, 16) : "",
-    mileage: Number.isSafeInteger(car?.mileage) ? car.mileage : 0,
-    buyPrice: Number.isSafeInteger(car?.buyPrice) ? car.buyPrice : 0,
-    marketPrice: Number.isSafeInteger(car?.marketPrice) ? car.marketPrice : 0,
+    mileage: nonNegativeSafeInteger(car?.mileage),
+    buyPrice: nonNegativeSafeInteger(car?.buyPrice),
+    marketPrice: nonNegativeSafeInteger(car?.marketPrice),
     condition: Number.isSafeInteger(car?.condition) ? Math.max(0, Math.min(100, car.condition)) : 0,
     damage: Number.isSafeInteger(car?.damage) ? Math.max(0, car.damage) : 0,
-    repairCost: Number.isSafeInteger(car?.repairCost) ? car.repairCost : 0,
+    repairCost: nonNegativeSafeInteger(car?.repairCost),
     listed: Boolean(car?.marketplaceListingId)
   })).filter((car) => car.id);
 }
@@ -97,11 +101,11 @@ function profileDto(state) {
   return {
     player: {
       name: typeof player.name === "string" ? player.name.slice(0, 60) : "Перекуп",
-      level: Number.isSafeInteger(player.level) ? player.level : 1,
-      xp: Number.isSafeInteger(player.xp) ? player.xp : 0,
-      respect: Number.isSafeInteger(player.respect) ? player.respect : 0,
-      balance: Number.isSafeInteger(player.balance) ? player.balance : 0,
-      garageCapacity: Number.isSafeInteger(player.garageCapacity) ? player.garageCapacity : garage.length
+      level: Number.isSafeInteger(player.level) && player.level >= 1 ? player.level : 1,
+      xp: nonNegativeSafeInteger(player.xp),
+      respect: nonNegativeSafeInteger(player.respect),
+      balance: nonNegativeSafeInteger(player.balance),
+      garageCapacity: nonNegativeSafeInteger(player.garageCapacity, garage.length)
     },
     garageCount: garage.length
   };
