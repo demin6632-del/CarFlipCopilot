@@ -35,8 +35,17 @@ class LiveBridge(
     fun token(): String = prefs.getString("token", "") ?: ""
     fun isConnected(): Boolean = connected
 
+    private fun remoteSharingEnabled(): Boolean = prefs.getBoolean("remote_sharing_enabled", false)
+    private fun remoteFramesEnabled(): Boolean = remoteSharingEnabled() && prefs.getBoolean("remote_frames_enabled", false)
+
     fun start() {
         stopped = false
+        if (!remoteSharingEnabled()) {
+            connected = false
+            prefs.edit().putBoolean("connected", false).apply()
+            onStatus(false)
+            return
+        }
         connectNow()
     }
 
@@ -149,7 +158,7 @@ class LiveBridge(
     }
 
     fun sendState(text: String, v: VehicleSnapshot, balance: Long?, garage: Int, screen: String = "", event: String? = null, action: String? = null, contract: String? = null, resources: Map<String, Long> = emptyMap()) {
-        if (!connected) return
+        if (!connected || !remoteSharingEnabled()) return
         send(JSONObject()
             .put("type", "state")
             .put("time", System.currentTimeMillis())
@@ -175,7 +184,7 @@ class LiveBridge(
     }
 
     fun sendFrame(bitmap: Bitmap) {
-        if (!connected) return
+        if (!connected || !remoteFramesEnabled()) return
         val now = System.currentTimeMillis()
         if (now - lastFrameSent < 1800L) return
         lastFrameSent = now
@@ -191,7 +200,7 @@ class LiveBridge(
     }
 
     fun sendAttachment(uri: Uri): Boolean {
-        if (!connected) return false
+        if (!connected || !remoteSharingEnabled()) return false
         return try {
             val resolver = context.contentResolver
             val mime = resolver.getType(uri) ?: "application/octet-stream"
