@@ -20,7 +20,6 @@ import org.json.JSONObject
 
 class ScreenMonitorService : Service() {
     private lateinit var commandServer: CommandServer
-    private lateinit var remotePoller: RemoteCommandPoller
     private lateinit var liveBridge: LiveBridge
     private var projection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
@@ -61,7 +60,7 @@ class ScreenMonitorService : Service() {
         if (projection != null && captureReady) { showOverlay(); return START_STICKY }
         CopilotState.setMonitoring(this, false); createChannel()
         try { commandServer = CommandServer(this).also { it.start() } } catch (e: Exception) { CopilotState.addEvent(this, "LOCAL • CommandServer ошибка • ${e.message}") }
-        try { remotePoller = RemoteCommandPoller(this).also { it.start() } } catch (e: Exception) { CopilotState.addEvent(this, "REMOTE • poller ошибка • ${e.message}") }
+        CopilotState.addEvent(this, "REMOTE • команды из публичного GitHub-канала отключены до внедрения криптографической подписи")
         try { liveBridge = LiveBridge(this) { command -> handleCommand(command) }.also { it.start() } } catch (e: Exception) { CopilotState.addEvent(this, "LIVE • bridge ошибка • ${e.message}") }
         val notification = Notification.Builder(this, "copilot").setContentTitle("Перекуп Copilot").setContentText("Захват экрана и OCR активны").setSmallIcon(android.R.drawable.ic_menu_view).setOngoing(true).build()
         try {
@@ -264,6 +263,6 @@ class ScreenMonitorService : Service() {
         captureReady = false
     }
 
-    override fun onDestroy(){CopilotState.setMonitoring(this,false);processingOcr=false;try{if(::commandServer.isInitialized)commandServer.stop()}catch(_:Exception){};try{if(::remotePoller.isInitialized)remotePoller.stop()}catch(_:Exception){};try{if(::liveBridge.isInitialized)liveBridge.stop()}catch(_:Exception){};releaseCaptureOnly();if(!captureStopping){try{projection?.stop()}catch(_:Exception){}};projection=null;try{captureThread?.quitSafely()}catch(_:Exception){};captureThread=null;captureHandler=null;decisionHandler=null;try{overlay?.let{(getSystemService(WINDOW_SERVICE) as WindowManager).removeView(it)}}catch(_:Exception){};overlay=null;try{lastFrame?.recycle()}catch(_:Exception){};lastFrame=null;super.onDestroy()}
+    override fun onDestroy(){CopilotState.setMonitoring(this,false);processingOcr=false;try{if(::commandServer.isInitialized)commandServer.stop()}catch(_:Exception){};;try{if(::liveBridge.isInitialized)liveBridge.stop()}catch(_:Exception){};releaseCaptureOnly();if(!captureStopping){try{projection?.stop()}catch(_:Exception){}};projection=null;try{captureThread?.quitSafely()}catch(_:Exception){};captureThread=null;captureHandler=null;decisionHandler=null;try{overlay?.let{(getSystemService(WINDOW_SERVICE) as WindowManager).removeView(it)}}catch(_:Exception){};overlay=null;try{lastFrame?.recycle()}catch(_:Exception){};lastFrame=null;super.onDestroy()}
     override fun onBind(intent: Intent?): IBinder?=null
 }
