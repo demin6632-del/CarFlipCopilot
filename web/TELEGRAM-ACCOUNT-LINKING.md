@@ -53,6 +53,16 @@
 - Каждый запрос получает `private_chat_id` только из проверенной серверной сессии.
 - Ответы API формируются из allowlist-полей. Полный JSONB, внутренние chat IDs, ledger и registry IDs браузеру не возвращаются.
 
+## PostgreSQL integration test
+Добавлен отдельный тест `relay/telegram-account-link.postgres.integration.test.js`. Он создаёт случайную временную схему в БД, проверяет привязку, несовпадение Telegram ID, повторное использование, cooldown, истечение, rollback при конфликте private chat ID и два параллельных подтверждения, затем удаляет тестовую схему.
+
+Запуск только на отдельной disposable БД с правом создавать/удалять схемы:
+```bash
+cd relay
+AUTOFLIP_TEST_DATABASE_URL="postgresql://..." npm run test:account-link:integration
+```
+Без `AUTOFLIP_TEST_DATABASE_URL` тест корректно пропускается. Не указывай здесь production Neon URL.
+
 ## Следующие шаги до запуска
 
 1. Добавить PostgreSQL integration tests на реальной изолированной тестовой БД: истечение, повторное использование, два параллельных подтверждения, уникальность user/chat IDs и rollback. Сейчас unit-тесты используют mock pool, поэтому реальное поведение PostgreSQL ещё не подтверждено.
