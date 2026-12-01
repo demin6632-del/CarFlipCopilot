@@ -25,3 +25,13 @@
 .account-challenge a{color:#f05a28}
 .profile-lock.is-connected{color:#8ed6a3}
 .profile-lock.is-connected span{color:#8ed6a3}
+
+
+.profile-vehicles{margin:18px 0 4px;padding-top:16px;border-top:1px solid var(--line)}
+.profile-vehicles-heading{display:flex;justify-content:space-between;align-items:center;color:var(--muted);font-size:10px;letter-spacing:1.5px;margin-bottom:10px}
+.profile-vehicles-list{display:grid;gap:8px;max-height:270px;overflow:auto}
+.profile-vehicle{display:grid;gap:5px;padding:12px;background:#17191c;border:1px solid var(--line)}
+.profile-vehicle b{font-size:13px;color:#f2f2f2}
+.profile-vehicle span,.profile-vehicle small,.profile-vehicle-empty{font-size:11px;line-height:1.5;color:var(--muted)}
+.profile-vehicle small.is-listed{color:#e6b56c}
+.profile-vehicle-empty{margin:0}
