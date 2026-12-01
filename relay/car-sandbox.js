@@ -227,8 +227,10 @@ function actionPart(car,action,partId){
   if(action==="sell_part"){
     if(part.installed) return {ok:false,reason:"remove_first"};
     const value=money(part.marketValue*(0.75+part.condition/400));
-    car.sandbox.warehouse=car.sandbox.warehouse.filter(p=>p.id!==part.id);
     record(car,action,part,"Деталь продана отдельно за "+value+" ₽.");
+    // Remove the sold asset from the authoritative parts collection. A later
+    // callback with a different Telegram callback_id must not sell it again.
+    car.sandbox.parts=car.sandbox.parts.filter(p=>p.id!==part.id);
     return {ok:true,time:rule.time,cost:0,revenue:value,part};
   }
   if(action==="replace_new" || action==="replace_used"){
@@ -577,6 +579,9 @@ function actionFastener(car,action,partId,fastenerId){
     if(fastener.installed) return {ok:false,reason:"remove_first"};
     const revenue=money(fastener.marketValue);
     part.history.unshift({time:Date.now(),action:"fastener_sell",text:"Крепёж продан за "+revenue+" ₽."});
+    // A sold fastener is removed from live inventory, making the sale one-time.
+    part.fasteners=part.fasteners.filter(item=>item.id!==fastener.id);
+    part.fastenersRequired=part.fasteners.length;
     return {ok:true,time:rule.time,revenue,fastener};
   }
 }
