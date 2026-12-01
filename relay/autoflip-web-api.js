@@ -73,6 +73,23 @@ function readJson(req) {
   });
 }
 
+function garageDto(state) {
+  if (!state || typeof state !== "object" || !Array.isArray(state.garage)) return [];
+  return state.garage.slice(0, 100).map((car) => ({
+    id: typeof car?.id === "string" ? car.id.slice(0, 80) : "",
+    model: typeof car?.model === "string" ? car.model.slice(0, 100) : "Автомобиль",
+    year: Number.isSafeInteger(car?.year) ? car.year : null,
+    plate: typeof car?.plate === "string" ? car.plate.slice(0, 16) : "",
+    mileage: Number.isSafeInteger(car?.mileage) ? car.mileage : 0,
+    buyPrice: Number.isSafeInteger(car?.buyPrice) ? car.buyPrice : 0,
+    marketPrice: Number.isSafeInteger(car?.marketPrice) ? car.marketPrice : 0,
+    condition: Number.isSafeInteger(car?.condition) ? Math.max(0, Math.min(100, car.condition)) : 0,
+    damage: Number.isSafeInteger(car?.damage) ? Math.max(0, car.damage) : 0,
+    repairCost: Number.isSafeInteger(car?.repairCost) ? car.repairCost : 0,
+    listed: Boolean(car?.marketplaceListingId)
+  })).filter((car) => car.id);
+}
+
 function profileDto(state) {
   if (!state || typeof state !== "object" || !state.player || typeof state.player !== "object") return null;
   const player = state.player;
@@ -213,6 +230,17 @@ function createAutoflipWebApiServer(options = {}) {
         return json(res, 200, { ok: true, profile });
       }
 
+      if (req.method === "GET" && req.url === "/api/garage") {
+        const session = await getSession(req);
+        if (!session) return json(res, 401, { ok: false, error: "SESSION_REQUIRED" });
+        const result = await pool.query(
+          "SELECT state FROM autonomous_game_state WHERE chat_id=$1",
+          [String(session.private_chat_id)]
+        );
+        if (!result.rowCount) return json(res, 404, { ok: false, error: "GAME_PROFILE_NOT_FOUND" });
+        return json(res, 200, { ok: true, garage: garageDto(result.rows[0].state) });
+      }
+
       if (req.method === "POST" && req.url === "/api/logout") {
         if (!originAllowed(req)) return json(res, 403, { ok: false, error: "ORIGIN_NOT_ALLOWED" });
         const session = await getSession(req);
@@ -300,4 +328,4 @@ if (require.main === module) {
   process.on("SIGINT", shutdown);
 }
 
-module.exports = { createAutoflipWebApiServer, ensureWebApiSchema, profileDto, SESSION_TTL_SECONDS, SESSION_COOKIE };
+module.exports = { createAutoflipWebApiServer, ensureWebApiSchema, profileDto, garageDto, SESSION_TTL_SECONDS, SESSION_COOKIE };
