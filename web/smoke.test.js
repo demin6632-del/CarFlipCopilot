@@ -33,7 +33,9 @@ test("mobile navigation has accessible control semantics", () => {
 test("the account panel requires Telegram login and does not imply that web purchases are live", () => {
   assert.doesNotMatch(html, /DATABASE_URL|TELEGRAM_BOT_TOKEN|COPILOT_TOKEN/);
   assert.match(html, /id="account-login"/);
+  assert.match(html, /id="profile-vehicles"/);
   assert.match(html, /ВОЙТИ ЧЕРЕЗ TELEGRAM/);
+  assert.match(html, /МОИ АВТОМОБИЛИ/);
   assert.match(html, /после безопасной привязки/i);
   assert.match(html, /веб-покупки пока не открыты/i);
 });
