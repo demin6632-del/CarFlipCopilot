@@ -7,6 +7,7 @@ on:
       - "relay/telegram-account-link.test.js"
       - "relay/autoflip-web-api.js"
       - "relay/autoflip-web-api.test.js"
+      - "relay/telegram-account-link.postgres.integration.test.js"
       - "relay/telegram-bot.js"
       - "relay/package.json"
       - ".github/workflows/telegram-account-link-check.yml"
@@ -37,5 +38,7 @@ jobs:
         run: node --test relay/telegram-account-link.test.js
       - name: Test authenticated web API
         run: node --test relay/autoflip-web-api.test.js
+      - name: Check optional PostgreSQL integration test (skips without isolated DB)
+        run: node --test relay/telegram-account-link.postgres.integration.test.js
       - name: Syntax-check server modules
         run: node --check relay/telegram-bot.js && node --check relay/autoflip-web-api.js
