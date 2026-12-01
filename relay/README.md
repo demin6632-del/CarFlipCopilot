@@ -31,7 +31,7 @@ A dedicated entrypoint now serves the static website and its same-origin API tog
 - Required environment: `DATABASE_URL` and `TELEGRAM_BOT_TOKEN`. Render's built-in `RENDER_EXTERNAL_HOSTNAME` is automatically added to the exact HTTPS origin allowlist. `AUTOFLIP_WEB_ALLOWED_ORIGINS` is optional and can contain comma-separated exact HTTPS origins or hostnames for additional custom domains.
 - Do not use wildcard origins.
 - `GET /` and website assets are served from the repository's `web/` directory.
-- `POST /api/auth/telegram` verifies Telegram Mini App `initData`. If no account mapping exists, it issues a short-lived link challenge; after the user sends `/link CODE` to the bot, the same endpoint can establish a session.
+- `POST /api/auth/telegram` verifies Telegram Mini App `initData`. If no account mapping exists, it issues a short-lived link challenge and returns the validated bot username/URL so the frontend links to the same configured bot; after the user sends `/link CODE` to the bot, the same endpoint can establish a session.
 - `GET /api/me` reads the existing `autonomous_game_state` row through the confirmed private-chat mapping and returns a small player summary.
 - `GET /api/garage` returns an allowlisted read-only list of owned vehicles (model, year, plate, mileage, purchase/market prices, condition, damage, repair cost, and whether listed). Hidden defects, risk internals, target sale price, chat IDs, and raw JSONB are never returned. Neither endpoint calls game `load()` or mutates player state.
 - Session IDs are random, stored as SHA-256 hashes, and sent only in Secure, HttpOnly, SameSite=Lax cookies. Sessions expire after seven days.
