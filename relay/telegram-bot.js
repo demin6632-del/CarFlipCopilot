@@ -216,7 +216,7 @@ async function handleMessage(m){
       return send(chat,"⚠️ Не удалось выполнить привязку. Попробуй позже.");
     }
   }
-  if(command==="/help") return send(chat,"🧭 AUTOFLIP — ПОМОЩЬ\n\n/start — начать\n/game — открыть игру\n/perekup — открыть игру\n/site — открыть сайт\n/help — эта помощь\n\nИспользуй кнопки внутри игры.",{reply_markup:{inline_keyboard:[[{text:"🎮 Открыть AUTOFLIP",callback_data:"ag:home"}],...(websiteWebAppButton()?[[websiteWebAppButton()]]:[])]}});
+  if(command==="/help") return send(chat,"🧭 AUTOFLIP — ПОМОЩЬ\n\n/start — начать\n/game — открыть игру\n/perekup — открыть игру\n/site — открыть сайт\n/link КОД — привязать аккаунт\n/help — эта помощь\n\nИспользуй кнопки внутри игры.",{reply_markup:{inline_keyboard:[[{text:"🎮 Открыть AUTOFLIP",callback_data:"ag:home"}],...(websiteWebAppButton()?[[websiteWebAppButton()]]:[])]}});
   if(command==="/site"){
     const websiteButton=websiteWebAppButton();
     if(!websiteButton)return send(chat,"🌐 Сайт AUTOFLIP пока не подключён к боту. Ссылка появится после публикации сайта.");
