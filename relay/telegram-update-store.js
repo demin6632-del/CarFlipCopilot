@@ -7,7 +7,7 @@
 function validateUpdateId(updateId) {
   if (
     (typeof updateId !== "number" && typeof updateId !== "string") ||
-    (typeof updateId === "string" && !/^(0|[1-9]\\d*)$/.test(updateId))
+    (typeof updateId === "string" && !/^(0|[1-9]\d*)$/.test(updateId))
   ) {
     throw new TypeError("Telegram update_id must be a non-negative safe integer");
   }
