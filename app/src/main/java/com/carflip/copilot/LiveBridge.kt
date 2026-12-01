@@ -51,6 +51,12 @@ class LiveBridge(
 
     private fun connectNow() {
         if (stopped || connected || reconnectScheduled) return
+        if (!remoteSharingEnabled()) {
+            connected = false
+            prefs.edit().putBoolean("connected", false).apply()
+            onStatus(false)
+            return
+        }
         val u = url()
         if (u.isBlank()) {
             prefs.edit().putBoolean("connected", false).apply()
