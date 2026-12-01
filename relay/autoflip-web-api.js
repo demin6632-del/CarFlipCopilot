@@ -45,17 +45,21 @@ function json(res, status, body, extraHeaders = {}) {
 function readJson(req) {
   return new Promise((resolve, reject) => {
     let size = 0;
+    let rejected = false;
     const chunks = [];
     req.on("data", (chunk) => {
       size += chunk.length;
       if (size > BODY_LIMIT_BYTES) {
-        reject(Object.assign(new Error("BODY_TOO_LARGE"), { statusCode: 413 }));
-        req.destroy();
+        if (!rejected) {
+          rejected = true;
+          reject(Object.assign(new Error("BODY_TOO_LARGE"), { statusCode: 413 }));
+        }
         return;
       }
       chunks.push(chunk);
     });
     req.on("end", () => {
+      if (rejected) return;
       try {
         const value = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
         if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("JSON_OBJECT_REQUIRED");
@@ -211,7 +215,7 @@ function createAutoflipWebApiServer(options = {}) {
         if (!originAllowed(req)) return json(res, 403, { ok: false, error: "ORIGIN_NOT_ALLOWED" });
         const session = await getSession(req);
         if (!session) return json(res, 401, { ok: false, error: "SESSION_REQUIRED" });
-        const body = await readJson(req);
+        await readJson(req);
         const supplied = req.headers["x-csrf-token"];
         const csrfHash = Buffer.isBuffer(session.csrf_hash) ? session.csrf_hash.toString("hex") : "";
         if (typeof supplied !== "string" || !safeEqualHex(sha256(supplied).toString("hex"), csrfHash)) {
