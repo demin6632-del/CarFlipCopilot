@@ -861,23 +861,23 @@ async function containerBattleForPlayer(chat) {
   return r.rows[0]||null;
 }
 function battleText(battle,chat) {
-  if(!battle)return "📦 КОНТЕЙНЕРНЫЕ СРАЖЕНИЯ\n\nОткрытых комнат пока нет. Создай бесплатную комнату и пригласи других игроков.\n\nВход бесплатный · до 10 участников · награды только рейтинговые.";
+  if(!battle)return "📦 КОНТЕЙНЕРНЫЕ СРАЖЕНИЯ\n\nОткрытых комнат пока нет. Создай комнату и пригласи других игроков.\n\nВзнос: 100 000 ₽ · до 10 участников.";
   const players=Array.isArray(battle.players)?battle.players:[];
   const results=Array.isArray(battle.results)?battle.results:[];
   const mine=players.find(x=>String(x.chatId)===String(chat));
   if(battle.status==="finished"){
-    const rows=results.slice().sort((a,b)=>a.rank-b.rank).map(x=>x.rank+". "+x.name);
-    return ["🏁 РЕЗУЛЬТАТЫ КОНТЕЙНЕРНОЙ БИТВЫ #"+battle.id,"","Участников: "+players.length,"Твой результат: "+(results.find(x=>String(x.chatId)===String(chat))?.rank||"—")+" место","",""+rows.join("\n"),"","Денежных ставок и выплат нет. Результат влияет только на рейтинг."].join("\n");
+    const rows=results.slice().sort((a,b)=>a.rank-b.rank).map(x=>x.rank+". "+x.name+" — "+fmt(x.reward));
+    return ["🏁 РЕЗУЛЬТАТЫ КОНТЕЙНЕРНОЙ БИТВЫ #"+battle.id,"","Участников: "+players.length,"Твой результат: "+(results.find(x=>String(x.chatId)===String(chat))?.rank||"—")+" место","",""+rows.join("\n"),"","Награды уже зачислены на игровые счета."].join("\n");
   }
-  return ["📦 КОНТЕЙНЕРНАЯ БИТВА #"+battle.id,"","Статус: набор участников","Вход: бесплатно","Участников: "+players.length+"/10","",...players.map((x,i)=>(i+1)+". "+x.name+(String(x.chatId)===String(chat)?" · ты":"")),"",mine?"Ты уже в комнате. Ожидай начала битвы.":"Вступай бесплатно, чтобы принять участие."].join("\n");
+  return ["📦 КОНТЕЙНЕРНАЯ БИТВА #"+battle.id,"","Статус: набор участников","Взнос: "+fmt(battle.entry_fee),"Участников: "+players.length+"/10","",...players.map((x,i)=>(i+1)+". "+x.name+(String(x.chatId)===String(chat)?" · ты":"")),"",mine?"Ты уже в комнате. Ожидай начала битвы.":"Вступай в комнату, чтобы принять участие."].join("\n");
 }
 function battleKeyboard(battle,chat) {
-  if(!battle)return {inline_keyboard:[[{text:"➕ Создать бесплатную комнату",callback_data:"ag:battle_create"}],[{text:"⬅️ Контейнеры",callback_data:"ag:containers"}]]};
+  if(!battle)return {inline_keyboard:[[{text:"➕ Создать комнату · 100 000 ₽",callback_data:"ag:battle_create"}],[{text:"⬅️ Контейнеры",callback_data:"ag:containers"}]]};
   if(battle.status==="finished")return {inline_keyboard:[[{text:"📦 Контейнеры",callback_data:"ag:containers"}],[{text:"⬅️ Главное меню",callback_data:"ag:home"}]]};
   const players=Array.isArray(battle.players)?battle.players:[];
   const mine=players.some(x=>String(x.chatId)===String(chat));
   return {inline_keyboard:[
-    ...(!mine&&players.length<10?[[{text:"⚔️ Вступить бесплатно",callback_data:"ag:battle_join:"+battle.id}]]:[]),
+    ...(!mine&&players.length<10?[[{text:"⚔️ Вступить · "+fmt(battle.entry_fee),callback_data:"ag:battle_join:"+battle.id}]]:[]),
     [{text:"🔄 Обновить комнату",callback_data:"ag:battle"}],
     ...(String(battle.owner_chat_id)===String(chat)&&players.length>=2?[[{text:"🏁 Начать битву",callback_data:"ag:battle_start:"+battle.id}]]:[]),
     [{text:"📦 Контейнеры",callback_data:"ag:containers"}]
@@ -895,9 +895,16 @@ async function createContainerBattle(chat,name,callbackId) {
     const profile=await client.query("SELECT state FROM autonomous_game_state WHERE chat_id=$1 FOR UPDATE",[String(chat)]);
     if(!profile.rowCount){await client.query("ROLLBACK");return {ok:false,reason:"no_profile"};}
     const state=profile.rows[0].state;
-    if(callbackId){state.processedCallbacks=Array.isArray(state.processedCallbacks)?state.processedCallbacks:[];if(state.processedCallbacks.includes(String(callbackId))){await client.query("ROLLBACK");return {ok:false,reason:"duplicate"};}state.processedCallbacks.push(String(callbackId));state.processedCallbacks=state.processedCallbacks.slice(-80);}
+    state.processedCallbacks=Array.isArray(state.processedCallbacks)?state.processedCallbacks:[];
+    if(callbackId&&state.processedCallbacks.includes(String(callbackId))){await client.query("ROLLBACK");return {ok:false,reason:"duplicate"};}
+    if(Number(state.player?.balance||0)<100000){await client.query("ROLLBACK");return {ok:false,reason:"money"};}
+    state.player.balance-=100000;
+    state.transactions=Array.isArray(state.transactions)?state.transactions:[];
+    state.transactions.unshift({time:Date.now(),kind:"container_battle_entry",amount:-100000,balance:state.player.balance,description:"Взнос в контейнерную битву",profit:0});
+    state.transactions=state.transactions.slice(0,80);
+    if(callbackId){state.processedCallbacks.push(String(callbackId));state.processedCallbacks=state.processedCallbacks.slice(-80);}
     await client.query("UPDATE autonomous_game_state SET state=$2::jsonb,updated_at=now() WHERE chat_id=$1",[String(chat),JSON.stringify(state)]);
-    const r=await client.query("INSERT INTO autonomous_container_battles(status,owner_chat_id,entry_fee,players) VALUES('open',$1,0,$2::jsonb) RETURNING id,status,owner_chat_id,entry_fee,players,results,created_at",[String(chat),JSON.stringify([{chatId:String(chat),name:String(name||"Перекуп"),entryFeePaid:false}])]);
+    const r=await client.query("INSERT INTO autonomous_container_battles(status,owner_chat_id,entry_fee,players) VALUES('open',$1,100000,$2::jsonb) RETURNING id,status,owner_chat_id,entry_fee,players,results,created_at",[String(chat),JSON.stringify([{chatId:String(chat),name:String(name||"Перекуп")}])]);
     await client.query("COMMIT");return {ok:true,battle:r.rows[0]};
   }catch(e){await client.query("ROLLBACK").catch(()=>{});throw e;}finally{client.release();}
 }
@@ -916,7 +923,14 @@ async function joinContainerBattle(chat,name,battleId) {
     if(active.rowCount){await client.query("ROLLBACK");return {ok:false,reason:"other_room"};}
     const charge=await client.query("SELECT state FROM autonomous_game_state WHERE chat_id=$1 FOR UPDATE",[String(chat)]);
     if(!charge.rowCount){await client.query("ROLLBACK");return {ok:false,reason:"no_profile"};}
-    players.push({chatId:String(chat),name:String(name||"Перекуп"),entryFeePaid:false});
+    const state=charge.rows[0].state;
+    if(Number(state.player?.balance||0)<Number(battle.entry_fee)){await client.query("ROLLBACK");return {ok:false,reason:"money"};}
+    state.player.balance-=Number(battle.entry_fee);
+    state.transactions=Array.isArray(state.transactions)?state.transactions:[];
+    state.transactions.unshift({time:Date.now(),kind:"container_battle_entry",amount:-Number(battle.entry_fee),balance:state.player.balance,description:"Взнос в контейнерную битву #"+battle.id,profit:0});
+    state.transactions=state.transactions.slice(0,80);
+    await client.query("UPDATE autonomous_game_state SET state=$2::jsonb,updated_at=now() WHERE chat_id=$1",[String(chat),JSON.stringify(state)]);
+    players.push({chatId:String(chat),name:String(name||"Перекуп")});
     const upd=await client.query("UPDATE autonomous_container_battles SET players=$2::jsonb WHERE id=$1 RETURNING id,status,owner_chat_id,entry_fee,players,results,created_at",[battle.id,JSON.stringify(players)]);
     await client.query("COMMIT");return {ok:true,battle:upd.rows[0]};
   }catch(e){await client.query("ROLLBACK").catch(()=>{});throw e;}finally{client.release();}
@@ -932,27 +946,29 @@ async function startContainerBattle(chat,battleId) {
     const battle=r.rows[0], players=Array.isArray(battle.players)?battle.players:[];
     if(String(battle.owner_chat_id)!==String(chat)){await client.query("ROLLBACK");return {ok:false,reason:"owner"};}
     if(players.length<2){await client.query("ROLLBACK");return {ok:false,reason:"few"};}
+    const poolMoney=players.length*Number(battle.entry_fee), payout=Math.floor(poolMoney*.9);
     const ranked=players.map(x=>({...x,score:Math.random()})).sort((a,b)=>b.score-a.score);
-    const results=ranked.map((x,i)=>({...x,rank:i+1,reward:0}));
-    let refunded=0;
-    for(const player of players){
-      const legacyPaid=player.entryFeePaid!==false;
-      const refund=legacyPaid?Math.max(0,Number(battle.entry_fee)||0):0;
-      if(!refund)continue;
-      const stateRow=await client.query("SELECT state FROM autonomous_game_state WHERE chat_id=$1 FOR UPDATE",[String(player.chatId)]);
-      if(!stateRow.rowCount)throw new Error("Cannot refund legacy container battle entry: player profile missing");
+    const results=ranked.map((x,i)=>({...x,rank:i+1,reward:i===0?Math.floor(payout*(players.length===2?.65:.55)):i===1?Math.floor(payout*(players.length===2?.35:.30)):i===2?Math.floor(payout*.15):0}));
+    let paid=0;
+    for(const result of results){
+      if(!result.reward)continue;
+      const stateRow=await client.query("SELECT state FROM autonomous_game_state WHERE chat_id=$1 FOR UPDATE",[String(result.chatId)]);
+      if(!stateRow.rowCount)continue;
       const state=stateRow.rows[0].state;
-      addTx(state,"container_battle_refund",refund,"Возврат старого взноса за бесплатную битву #"+battle.id);
-      await client.query("UPDATE autonomous_game_state SET state=$2::jsonb,updated_at=now() WHERE chat_id=$1",[String(player.chatId),JSON.stringify(state)]);
-      refunded+=refund;
+      state.player.balance=Number(state.player.balance||0)+result.reward;
+      state.transactions=Array.isArray(state.transactions)?state.transactions:[];
+      state.transactions.unshift({time:Date.now(),kind:"container_battle_prize",amount:result.reward,balance:state.player.balance,description:"Награда за "+result.rank+" место в битве #"+battle.id,profit:0});
+      state.transactions=state.transactions.slice(0,80);
+      await client.query("UPDATE autonomous_game_state SET state=$2::jsonb,updated_at=now() WHERE chat_id=$1",[String(result.chatId),JSON.stringify(state)]);
+      paid+=result.reward;
     }
     const upd=await client.query("UPDATE autonomous_container_battles SET status='finished',results=$2::jsonb,finished_at=now() WHERE id=$1 RETURNING id,status,owner_chat_id,entry_fee,players,results,created_at,finished_at",[battle.id,JSON.stringify(results)]);
-    await client.query("COMMIT");return {ok:true,battle:upd.rows[0],paid:0,refunded};
+    await client.query("COMMIT");return {ok:true,battle:upd.rows[0],paid};
   }catch(e){await client.query("ROLLBACK").catch(()=>{});throw e;}finally{client.release();}
 }
 
 
-const STREET_DUEL_STAKE=0;
+const STREET_DUEL_STAKE=50000;
 const DUEL_BASE_POWER={vesta_2019:106,focus_2017:125,octavia_2018:150,camry_2015:181,mazda6_2017:150,a4_2016:170,x1_2015:192,qashqai_2018:144};
 function streetDuelPower(sourceCar){
   const car=clone(sourceCar);sandbox.buildCar(car);
@@ -979,21 +995,21 @@ function streetDuelText(duel,chat){
   if(!duel)return "🏁 УЛИЧНЫЕ ДУЭЛИ\n\nПока нет открытых вызовов. Создай вызов из своего гаража и дождись соперника.";
   if(duel.status==="open"){
     const own=String(duel.challenger_chat_id)===String(chat);
-    return ["🏁 УЛИЧНЫЙ ВЫЗОВ №"+duel.id,"","👤 Вызов: "+duel.challenger_name,"🚘 Автомобиль: "+duel.challenger_car.model,"🔢 Госномер: "+(duel.challenger_car?.plate||"не указан"),"⚡ Мощность: "+duel.challenger_power+" ед.",(Number(duel.stake)>0?"⚠️ Старый платный вызов · взнос будет возвращён при отмене":"🎮 Бесплатная дуэль · без ставок и денежных выплат"),"","⏳ "+(own?"Ожидаем соперника.":"Прими вызов своим лучшим автомобилем.")].join("\n");
+    return ["🏁 УЛИЧНЫЙ ВЫЗОВ №"+duel.id,"","👤 Вызов: "+duel.challenger_name,"🚘 Автомобиль: "+duel.challenger_car.model,"🔢 Госномер: "+(duel.challenger_car?.plate||"не указан"),"⚡ Мощность: "+duel.challenger_power+" ед.","💰 Ставка: "+fmt(duel.stake),"","⏳ "+(own?"Ожидаем соперника. Взнос уже списан.":"Прими вызов своим лучшим автомобилем.")].join("\n");
   }
-  if(duel.status==="cancelled")return "🏁 ВЫЗОВ №"+duel.id+" ОТМЕНЁН\n\nСтарый взнос возвращён создателю, если он был.";
+  if(duel.status==="cancelled")return "🏁 ВЫЗОВ №"+duel.id+" ОТМЕНЁН\n\nСтавка 50 000 ₽ возвращена создателю.";
   const r=duel.result||{};
-  return ["🏁 РЕЗУЛЬТАТ ДУЭЛИ №"+duel.id,"","🚘 "+(duel.challenger_name||"Игрок 1")+": "+(duel.challenger_car?.model||"—")+" · "+(duel.challenger_power||0)+" ед.","🔢 Госномер: "+(duel.challenger_car?.plate||"не указан"),"🚘 "+(duel.opponent_name||"Игрок 2")+": "+(duel.opponent_car?.model||"—")+" · "+(duel.opponent_power||0)+" ед.","🔢 Госномер: "+(duel.opponent_car?.plate||"не указан"),"","🏆 Победитель: "+(r.winnerName||"Ничья"),"⚡ Разница мощности: "+(r.powerDifference||0)+" ед.","🎮 Формат: рейтинг · без денежных ставок и выплат"].join("\n");
+  return ["🏁 РЕЗУЛЬТАТ ДУЭЛИ №"+duel.id,"","🚘 "+(duel.challenger_name||"Игрок 1")+": "+(duel.challenger_car?.model||"—")+" · "+(duel.challenger_power||0)+" ед.","🔢 Госномер: "+(duel.challenger_car?.plate||"не указан"),"🚘 "+(duel.opponent_name||"Игрок 2")+": "+(duel.opponent_car?.model||"—")+" · "+(duel.opponent_power||0)+" ед.","🔢 Госномер: "+(duel.opponent_car?.plate||"не указан"),"","🏆 Победитель: "+(r.winnerName||"Ничья"),"⚡ Разница мощности: "+(r.powerDifference||0)+" ед.","💰 Выплата: "+fmt(r.payout||0),"🏦 Комиссия: "+fmt(r.fee||0)].join("\n");
 }
 function streetDuelKeyboard(duel,chat,state){
-  const aiRow=(state?.garage||[]).length?[[{text:"🤖 Сразиться с ИИ · бесплатно",callback_data:"ag:duel_ai"}]]:[];
+  const aiRow=(state?.garage||[]).length?[[{text:"🤖 Сразиться с ИИ · "+fmt(STREET_DUEL_STAKE),callback_data:"ag:duel_ai"}]]:[];
   if(duel?.status==="open")return {inline_keyboard:[
-    ...(String(duel.challenger_chat_id)!==String(chat)&&Number(duel.stake)<=0?[[{text:"🏁 Принять бесплатный вызов",callback_data:"ag:duel_join:"+duel.id}]]:[]),
-    ...(String(duel.challenger_chat_id)===String(chat)?[[{text:Number(duel.stake)>0?"❌ Отменить старый вызов и вернуть взнос":"❌ Отменить бесплатный вызов",callback_data:"ag:duel_cancel:"+duel.id}]]:[]),
+    ...(String(duel.challenger_chat_id)!==String(chat)?[[{text:"🏁 Принять вызов · "+fmt(duel.stake),callback_data:"ag:duel_join:"+duel.id}]]:[]),
+    ...(String(duel.challenger_chat_id)===String(chat)?[[{text:"❌ Отменить вызов и вернуть ставку",callback_data:"ag:duel_cancel:"+duel.id}]]:[]),
     ...aiRow,
     [{text:"🔄 Обновить",callback_data:"ag:duel"}],[{text:"⬅️ Главное меню",callback_data:"ag:home"}]
   ]};
-  const rows=(state?.garage||[]).map(c=>[{text:"🚘 Бесплатно вызвать: "+c.model,callback_data:"ag:duel_create:"+c.id}]);
+  const rows=(state?.garage||[]).map(c=>[{text:"🚘 Вызвать: "+c.model+" · "+fmt(STREET_DUEL_STAKE),callback_data:"ag:duel_create:"+c.id}]);
   return {inline_keyboard:[...aiRow,...rows,[{text:"🔄 Обновить",callback_data:"ag:duel"}],[{text:"⬅️ Главное меню",callback_data:"ag:home"}]]};
 }
 async function createStreetDuel(chat,name,carId){
@@ -1007,8 +1023,11 @@ async function createStreetDuel(chat,name,carId){
     const state=pr.rows[0].state;ensureVehiclePlates(state);
     const car=(state.garage||[]).find(x=>String(x.id)===String(carId));
     if(!car){await client.query("ROLLBACK");return {ok:false,reason:"car"};}
+    if(Number(state.player?.balance||0)<STREET_DUEL_STAKE){await client.query("ROLLBACK");return {ok:false,reason:"money"};}
     const power=streetDuelPower(car);
-    const r=await client.query("INSERT INTO autonomous_street_duels(status,challenger_chat_id,challenger_name,challenger_car,challenger_power,stake) VALUES('open',$1,$2,$3::jsonb,$4,0) RETURNING *",[String(chat),String(name||"Перекуп"),JSON.stringify(car),power]);
+    addTx(state,"street_duel_entry",-STREET_DUEL_STAKE,"Взнос в уличную дуэль");
+    const r=await client.query("INSERT INTO autonomous_street_duels(status,challenger_chat_id,challenger_name,challenger_car,challenger_power,stake) VALUES('open',$1,$2,$3::jsonb,$4,$5) RETURNING *",[String(chat),String(name||"Перекуп"),JSON.stringify(car),power,STREET_DUEL_STAKE]);
+    state.transactions[0].description="Взнос в уличную дуэль №"+r.rows[0].id;
     await client.query("UPDATE autonomous_game_state SET state=$2::jsonb,updated_at=now() WHERE chat_id=$1",[String(chat),JSON.stringify(state)]);
     await client.query("COMMIT");return {ok:true,duel:r.rows[0]};
   }catch(e){await client.query("ROLLBACK").catch(()=>{});throw e;}finally{client.release();}
@@ -1025,7 +1044,7 @@ async function cancelStreetDuel(chat,duelId){
     const pr=await client.query("SELECT state FROM autonomous_game_state WHERE chat_id=$1 FOR UPDATE",[String(chat)]);
     if(!pr.rowCount){await client.query("ROLLBACK");return {ok:false,reason:"no_profile"};}
     const state=pr.rows[0].state;
-    if(Number(duel.stake)>0)addTx(state,"street_duel_refund",Number(duel.stake),"Возврат ставки за отмену дуэли №"+duel.id);
+    addTx(state,"street_duel_refund",Number(duel.stake),"Возврат ставки за отмену дуэли №"+duel.id);
     await client.query("UPDATE autonomous_game_state SET state=$2::jsonb,updated_at=now() WHERE chat_id=$1",[String(chat),JSON.stringify(state)]);
     const upd=await client.query("UPDATE autonomous_street_duels SET status='cancelled',result=$2::jsonb,finished_at=now() WHERE id=$1 RETURNING *",[duel.id,JSON.stringify({winnerName:"Вызов отменён",payout:Number(duel.stake),fee:0})]);
     await client.query("COMMIT");return {ok:true,duel:upd.rows[0]};
@@ -1045,22 +1064,25 @@ async function joinStreetDuel(chat,name,duelId){
     const challenger=states.get(String(duel.challenger_chat_id)),opponent=states.get(String(chat));
     if(!challenger||!opponent){await client.query("ROLLBACK");return {ok:false,reason:"no_profile"};}
     ensureVehiclePlates(challenger);ensureVehiclePlates(opponent);
-    if(Number(duel.stake)>0){
-      addTx(challenger,"street_duel_refund",Number(duel.stake),"Возврат старой ставки за отключённую дуэль №"+duel.id);
-      await client.query("UPDATE autonomous_game_state SET state=$2::jsonb,updated_at=now() WHERE chat_id=$1",[String(duel.challenger_chat_id),JSON.stringify(challenger)]);
-      const cancelled=await client.query("UPDATE autonomous_street_duels SET status='cancelled',result=$2::jsonb,finished_at=now() WHERE id=$1 RETURNING *",[duel.id,JSON.stringify({winnerName:"Ставки отключены",payout:Number(duel.stake),fee:0,legacyRefunded:true})]);
-      await client.query("COMMIT");return {ok:false,reason:"legacy_refunded",duel:cancelled.rows[0]};
-    }
     if(!Array.isArray(opponent.garage)||!opponent.garage.length){await client.query("ROLLBACK");return {ok:false,reason:"no_car"};}
+    if(Number(opponent.player?.balance||0)<Number(duel.stake)){await client.query("ROLLBACK");return {ok:false,reason:"money"};}
     const opponentCar=opponent.garage.slice().sort((a,b)=>streetDuelPower(b)-streetDuelPower(a))[0];
     const opponentPower=streetDuelPower(opponentCar);
+    addTx(opponent,"street_duel_entry",-Number(duel.stake),"Взнос в уличную дуэль №"+duel.id);
     const challengerPower=Number(duel.challenger_power)||streetDuelPower(duel.challenger_car);
     const challengerRoll=challengerPower*(0.96+Math.random()*0.08),opponentRoll=opponentPower*(0.96+Math.random()*0.08);
     const draw=Math.abs(challengerRoll-opponentRoll)<0.75;
     const winnerChat=draw?null:(challengerRoll>opponentRoll?String(duel.challenger_chat_id):String(chat));
-    const payout=0,fee=0;
+    const pot=Number(duel.stake)*2,fee=draw?0:Math.round(pot*0.05),payout=draw?Number(duel.stake):pot-fee;
     let winnerName="Ничья";
-    if(!draw)winnerName=winnerChat===String(duel.challenger_chat_id)?duel.challenger_name:String(name||"Соперник");
+    if(draw){
+      addTx(challenger,"street_duel_refund",Number(duel.stake),"Возврат ставки за ничью в дуэли №"+duel.id);
+      addTx(opponent,"street_duel_refund",Number(duel.stake),"Возврат ставки за ничью в дуэли №"+duel.id);
+    }else if(winnerChat===String(duel.challenger_chat_id)){
+      winnerName=duel.challenger_name;addTx(challenger,"street_duel_prize",payout,"Победа в уличной дуэли №"+duel.id);
+    }else{
+      winnerName=String(name||"Соперник");addTx(opponent,"street_duel_prize",payout,"Победа в уличной дуэли №"+duel.id);
+    }
     await client.query("UPDATE autonomous_game_state SET state=$2::jsonb,updated_at=now() WHERE chat_id=$1",[String(duel.challenger_chat_id),JSON.stringify(challenger)]);
     await client.query("UPDATE autonomous_game_state SET state=$2::jsonb,updated_at=now() WHERE chat_id=$1",[String(chat),JSON.stringify(opponent)]);
     const result={winnerChat,winnerName,payout,fee,powerDifference:Math.abs(Number(duel.challenger_power||0)-Number(opponentPower||0)),challengerRoll:Math.round(challengerRoll),opponentRoll:Math.round(opponentRoll),draw};
@@ -1079,6 +1101,7 @@ async function createStreetDuelAI(chat,name,callbackId){
     state.processedCallbacks=Array.isArray(state.processedCallbacks)?state.processedCallbacks:[];
     if(callbackId&&state.processedCallbacks.includes(String(callbackId))){await client.query("ROLLBACK");return {ok:false,reason:"duplicate"};}
     if(!Array.isArray(state.garage)||!state.garage.length){await client.query("ROLLBACK");return {ok:false,reason:"no_car"};}
+    if(Number(state.player?.balance||0)<STREET_DUEL_STAKE){await client.query("ROLLBACK");return {ok:false,reason:"money"};}
     const playerCar=state.garage.slice().sort((a,b)=>streetDuelPower(b)-streetDuelPower(a))[0];
     const playerPower=streetDuelPower(playerCar);
     const eligibleAiCars=CATALOG.filter(car=>car.id!==playerCar.catalogId);
@@ -1090,11 +1113,15 @@ async function createStreetDuelAI(chat,name,callbackId){
       status:"ai",aiOpponent:true
     };
     const opponentPower=Math.max(35,Math.round(playerPower*(0.92+Math.random()*0.16)));
+    addTx(state,"street_duel_entry",-STREET_DUEL_STAKE,"Взнос в дуэль с ИИ");
     const playerRoll=playerPower*(0.96+Math.random()*0.08);
     const aiRoll=opponentPower*(0.96+Math.random()*0.08);
     const draw=Math.abs(playerRoll-aiRoll)<0.75;
     const playerWon=!draw&&playerRoll>aiRoll;
-    const payout=0,fee=0;
+    const payout=draw?STREET_DUEL_STAKE:playerWon?Math.round(STREET_DUEL_STAKE*1.9):0;
+    const fee=playerWon?STREET_DUEL_STAKE*2-payout:0;
+    if(draw)addTx(state,"street_duel_refund",STREET_DUEL_STAKE,"Возврат ставки за ничью с ИИ");
+    else if(playerWon)addTx(state,"street_duel_prize",payout,"Победа над ИИ в уличной дуэли");
     const result={
       mode:"ai",winnerChat:draw?null:playerWon?String(chat):"autoflip-ai",
       winnerName:draw?"Ничья":playerWon?String(name||"Перекуп"):"AUTOFLIP ИИ",
@@ -1113,14 +1140,14 @@ async function createStreetDuelAI(chat,name,callbackId){
 
 function containerText(state) {
   const parts=Array.isArray(state.player.containerParts)?state.player.containerParts:[];
-  return ["📦 КОНТЕЙНЕРНЫЙ ТЕРМИНАЛ","","Бесплатные контейнеры с запчастями. Один контейнер раз в 5 игровых ходов.","Платного случайного контента и денежных призов нет.","","💰 Баланс: "+fmt(state.player.balance),"🧩 Деталей на складе: "+parts.length,...(parts.length?["","СКЛАД ДЕТАЛЕЙ",...parts.slice(0,8).map((p,i)=>(i+1)+". "+p.name+" · "+p.condition+"% · оценка "+fmt(p.value))]:[])].join("\n");
+  return ["📦 КОНТЕЙНЕРНЫЙ ТЕРМИНАЛ","","Открывай контейнеры с запчастями и находками.","Каждый контейнер содержит случайную награду: деньги, детали или редкий приз.","","💰 Баланс: "+fmt(state.player.balance),"🧩 Деталей на складе: "+parts.length,...(parts.length?["","СКЛАД ДЕТАЛЕЙ",...parts.slice(0,8).map((p,i)=>(i+1)+". "+p.name+" · "+p.condition+"% · оценка "+fmt(p.value))]:[])].join("\n");
 }
 function containerKeyboard(state) {
   const parts=Array.isArray(state.player.containerParts)?state.player.containerParts:[];
   return {inline_keyboard:[
-    [{text:"📦 Бесплатный контейнер",callback_data:"ag:crate_open:standard"}],
-    [{text:"🏎 Бесплатный спортивный",callback_data:"ag:crate_open:sport"}],
-    [{text:"💎 Бесплатный элитный",callback_data:"ag:crate_open:elite"}],
+    [{text:"📦 Стандартный · 150 000 ₽",callback_data:"ag:crate_open:standard"}],
+    [{text:"🏎 Спортивный · 400 000 ₽",callback_data:"ag:crate_open:sport"}],
+    [{text:"💎 Элитный · 900 000 ₽",callback_data:"ag:crate_open:elite"}],
     ...parts.slice(0,8).map(p=>[{text:"💰 Продать "+p.name+" · "+fmt(Math.max(1000,Math.round((Number(p.value)||0)*(Number(p.condition)||50)/100/1000)*1000)),callback_data:"ag:part_sell:"+p.id}]),
     [{text:"⬅️ Главное меню",callback_data:"ag:home"}]
   ]};
@@ -1953,17 +1980,31 @@ async function handleCallback(chat,data,firstName,sendFn,answerFn,callbackId) {
       return {text:"💰 ДЕТАЛЬ ПРОДАНА\n\n"+part.name+"\nСостояние: "+part.condition+"%\nПолучено: "+fmt(revenue),markup:containerKeyboard(state)};
     }
     if(action==="crate_open"){
-      const crates={standard:{name:"Стандартный",value:25000},sport:{name:"Спортивный",value:45000},elite:{name:"Элитный",value:65000}};
+      const crates={standard:{name:"Стандартный",price:150000},sport:{name:"Спортивный",price:400000},elite:{name:"Элитный",price:900000}};
       const crate=crates[id];
       if(!crate)return {text:"⚠️ Контейнер не найден.",markup:containerKeyboard(state)};
-      const turn=Number(state.meta?.turn||0),last=Number(state.player.containerLastOpenTurn||0);
-      if(last>0&&turn-last<5)return {text:"⏳ Бесплатный контейнер можно открыть раз в 5 игровых ходов. Осталось ходов: "+(5-(turn-last))+".",markup:containerKeyboard(state)};
-      state.player.containerLastOpenTurn=turn;
-      const names=["Турбина","Спортивный блок двигателя","Комплект подвески","Тормозная система","Карбоновые элементы","Коробка передач"];
-      const part={id:"loot_"+Date.now().toString(36)+"_"+Math.floor(rng(state)*1e6).toString(36),name:names[Math.floor(rng(state)*names.length)],condition:Math.round(55+rng(state)*44),quality:Math.round(45+rng(state)*54),value:Math.round(crate.value*(0.65+rng(state)*0.7)/1000)*1000};
-      state.player.containerParts=Array.isArray(state.player.containerParts)?state.player.containerParts:[];
-      state.player.containerParts.unshift(part);state.player.containerParts=state.player.containerParts.slice(0,40);
-      return {text:"📦 БЕСПЛАТНЫЙ КОНТЕЙНЕР ОТКРЫТ\\n\\n🧩 Найдена деталь: "+part.name+"\\nСостояние: "+part.condition+"% · качество: "+part.quality+"%\\nОценка рынка: "+fmt(part.value)+"\\n\\nДеталь отправлена на склад. Следующий бесплатный контейнер — через 5 игровых ходов. Денежных призов и платного случайного контента нет.",markup:containerKeyboard(state)};
+      if(Number(state.player.balance)<crate.price)return {text:"❌ Недостаточно денег.\nНужно: "+fmt(crate.price)+"\nБаланс: "+fmt(state.player.balance),markup:containerKeyboard(state)};
+      addTx(state,"container_open",-crate.price,"Открытие контейнера: "+crate.name);
+      const roll=rng(state), names=["Турбина","Спортивный блок двигателя","Комплект подвески","Тормозная система","Карбоновые элементы","Коробка передач"];
+      if(roll<0.38){
+        const reward=Math.round(crate.price*(0.35+rng(state)*0.85)/1000)*1000;
+        addTx(state,"container_cash",reward,"Денежная находка из контейнера");
+        return {text:"📦 КОНТЕЙНЕР ОТКРЫТ\n\n💵 Внутри наличные: "+fmt(reward)+"\nСтоимость контейнера: "+fmt(crate.price)+"\nРезультат: "+fmt(reward-crate.price),markup:containerKeyboard(state)};
+      }
+      if(roll<0.88){
+        const part={id:"loot_"+Date.now().toString(36)+"_"+Math.floor(rng(state)*1e6).toString(36),name:names[Math.floor(rng(state)*names.length)],condition:Math.round(55+rng(state)*44),quality:Math.round(45+rng(state)*54),value:Math.round(crate.price*(0.65+rng(state)*1.1)/1000)*1000};
+        state.player.containerParts=Array.isArray(state.player.containerParts)?state.player.containerParts:[];
+        state.player.containerParts.unshift(part); state.player.containerParts=state.player.containerParts.slice(0,40);
+        return {text:"📦 КОНТЕЙНЕР ОТКРЫТ\n\n🧩 Найдена деталь: "+part.name+"\nСостояние: "+part.condition+"% · качество: "+part.quality+"%\nОценка рынка: "+fmt(part.value)+"\n\nДеталь отправлена на склад. Её можно продать или сохранить для будущих проектов.",markup:containerKeyboard(state)};
+      }
+      if(roll<0.97){
+        const reward=Math.round(crate.price*(1.25+rng(state)*1.6)/1000)*1000;
+        addTx(state,"container_cash",reward,"Редкая находка из контейнера");
+        return {text:"✨ РЕДКАЯ НАХОДКА!\n\nВ контейнере обнаружен ценный лот.\n💰 Получено: "+fmt(reward)+"\nЧистый результат: "+fmt(reward-crate.price),markup:containerKeyboard(state)};
+      }
+      const jackpot=Math.round(crate.price*(3+rng(state)*3)/1000)*1000;
+      addTx(state,"container_jackpot",jackpot,"Главный приз контейнера");
+      return {text:"🏆 ДЖЕКПОТ КОНТЕЙНЕРА!\n\n💰 Главный приз: "+fmt(jackpot)+"\nЧистый результат: "+fmt(jackpot-crate.price),markup:containerKeyboard(state)};
     }
     if(action==="stats")return {text:statsText(state),markup:menu()};
     return {text:mainText(state),markup:menu()};
