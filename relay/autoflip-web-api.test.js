@@ -3,7 +3,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
-const { createAutoflipWebApiServer, SESSION_COOKIE } = require("./autoflip-web-api");
+const { createAutoflipWebApiServer, SESSION_COOKIE, profileDto, garageDto } = require("./autoflip-web-api");
 
 const BOT_TOKEN = "123456:NOT_A_REAL_TOKEN";
 const ORIGIN = "https://autoflip.example.test";
@@ -270,4 +270,22 @@ test("garage endpoint requires a valid session", async () => {
     assert.equal(response.status, 401);
     assert.deepEqual(await response.json(), { ok: false, error: "SESSION_REQUIRED" });
   });
+});
+
+
+test("profile and garage DTOs normalize malformed numeric state without exposing extra fields", () => {
+  const state = {
+    player: { name: "Player", level: -4, xp: -1, respect: Number.MAX_SAFE_INTEGER + 1, balance: -900, garageCapacity: -2, adminSecret: "hidden" },
+    garage: [{ id: "car-x", model: "Test", year: 1700, mileage: -5, buyPrice: -1, marketPrice: Number.MAX_SAFE_INTEGER + 1, condition: 140, damage: -2, repairCost: -10, hiddenDefects: ["secret"] }]
+  };
+  assert.deepEqual(profileDto(state), {
+    player: { name: "Player", level: 1, xp: 0, respect: 0, balance: 0, garageCapacity: 1 },
+    garageCount: 1
+  });
+  assert.deepEqual(garageDto(state), [{
+    id: "car-x", model: "Test", year: null, plate: "", mileage: 0, buyPrice: 0,
+    marketPrice: 0, condition: 100, damage: 0, repairCost: 0, listed: false
+  }]);
+  assert.equal(JSON.stringify(profileDto(state)).includes("hidden"), false);
+  assert.equal(JSON.stringify(garageDto(state)).includes("hidden"), false);
 });
