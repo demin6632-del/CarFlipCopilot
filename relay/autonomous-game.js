@@ -2,6 +2,7 @@ const { Pool } = require("pg");
 const { randomUUID } = require("node:crypto");
 const sandbox = require("./car-sandbox");
 const { syncVehiclePlateRegistry } = require("./vehicle-plate-registry");
+const { ensureTelegramDeliverySchema, claimUpdateInTransaction } = require("./telegram-update-store");
 const { listActiveMarketplaceListings, getActiveMarketplaceListing, listMarketplaceListingsForSeller, createMarketplaceListing, cancelMarketplaceListing } = require("./player-marketplace-listings");
 
 const VERSION = 2;
@@ -166,6 +167,7 @@ async function init() {
     END;
     $do$;
   `);
+  await ensureTelegramDeliverySchema(pool);
   return true;
 }
 
@@ -503,13 +505,25 @@ async function save(chat,state) {
     throw e;
   } finally { client.release(); }
 }
-async function withState(chat, firstName, mutate, callbackId) {
+async function withState(chat, firstName, mutate, callbackId, updateContext) {
   const p=db(); if(!p) throw new Error("DATABASE_URL не настроен");
   const pool=await p;
   const client=await pool.connect();
   try {
     await client.query("BEGIN");
     const r=await client.query("SELECT state FROM autonomous_game_state WHERE chat_id=$1 FOR UPDATE",[String(chat)]);
+    if (updateContext) {
+      const claimed = await claimUpdateInTransaction(client, {
+        botKey: updateContext.botKey,
+        updateId: updateContext.updateId,
+        chatId: chat,
+        updateKind: updateContext.updateKind || "callback_query"
+      });
+      if (!claimed) {
+        await client.query("ROLLBACK");
+        return { state: r.rowCount ? r.rows[0].state : newState(chat, firstName), result: { duplicate: true } };
+      }
+    }
     let state;
     if(r.rowCount) state=r.rows[0].state;
     else {
@@ -1745,7 +1759,7 @@ function parseMarketplacePrice(value) {
   return Number.isSafeInteger(amount) && amount > 0 && amount <= 1000000000000 ? amount : null;
 }
 
-async function handleCallback(chat,data,firstName,sendFn,answerFn,callbackId) {
+async function handleCallback(chat,data,firstName,sendFn,answerFn,callbackId,updateContext) {
   if(!String(data).startsWith("ag:")) return false;
   const [_,action,id,extra]=String(data).split(":");
   if(action==="pmarket") return marketplaceBrowseScreen(chat, Math.max(0, Number(id)||0), sendFn);
@@ -1759,7 +1773,7 @@ async function handleCallback(chat,data,firstName,sendFn,answerFn,callbackId) {
       if (car.marketplaceListingId) return { ok: false, reason: "listed" };
       state.pendingMarketplaceListing = { vehicleId: String(car.id), model: String(car.model || "Автомобиль") };
       return { ok: true, model: String(car.model || "Автомобиль") };
-    }, callbackId);
+    }, callbackId, updateContext);
     if (selected.result?.duplicate) {
       await sendFn(chat, "↩️ Этот выбор уже обработан. Открой выставление автомобиля ещё раз.", { reply_markup: { inline_keyboard: [[{ text: "🚘 Выставить автомобиль", callback_data: "ag:pmarket_sell" }]] } });
       return true;
@@ -1772,7 +1786,7 @@ async function handleCallback(chat,data,firstName,sendFn,answerFn,callbackId) {
     return true;
   }
   if(action==="pmarket_cancel_pending") {
-    const run = await withState(chat, firstName, state => { state.pendingMarketplaceListing = null; return { ok: true }; }, callbackId);
+    const run = await withState(chat, firstName, state => { state.pendingMarketplaceListing = null; return { ok: true }; }, callbackId, updateContext);
     await sendFn(chat, run.result?.duplicate ? "↩️ Действие уже обработано." : "Выставление отменено.", { reply_markup: { inline_keyboard: [[{ text: "🌐 Общий рынок", callback_data: "ag:pmarket:0" }], [{ text: "⬅️ Меню", callback_data: "ag:home" }]] } });
     return true;
   }
@@ -2346,7 +2360,7 @@ async function handleCallback(chat,data,firstName,sendFn,answerFn,callbackId) {
     }
     if(action==="stats")return {text:statsText(state),markup:menu()};
     return {text:mainText(state),markup:menu()};
-  }, callbackId);
+  }, callbackId, updateContext);
   if(run.result?.duplicate) {
     await screen(sendFn,chat,run.state,"↩️ Это действие уже было обработано.\n\nСостояние игры не изменилось.",menu());
     return true;
