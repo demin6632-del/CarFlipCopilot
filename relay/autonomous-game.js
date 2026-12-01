@@ -883,7 +883,7 @@ function battleKeyboard(battle,chat) {
     [{text:"📦 Контейнеры",callback_data:"ag:containers"}]
   ]};
 }
-async function createContainerBattle(chat,name) {
+async function createContainerBattle(chat,name,callbackId) {
   const p=db(); if(!p) throw new Error("DATABASE_URL не настроен");
   const pool=await p;
   const client=await pool.connect();
@@ -1467,7 +1467,7 @@ async function handleCallback(chat,data,firstName,sendFn,answerFn,callbackId) {
     return true;
   }
   if(action==="battle_create"){
-    const result=await createContainerBattle(chat,firstName);
+    const result=await createContainerBattle(chat,firstName,callbackId);
     const battle=result.battle||await getContainerBattle();
     await sendFn(chat,result.ok?"✅ Комната создана. Приглашай других игроков!": "⚠️ Уже есть открытая комната. Можно присоединиться к ней.",{reply_markup:battleKeyboard(battle,chat)});
     return true;
