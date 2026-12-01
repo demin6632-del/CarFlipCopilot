@@ -1344,20 +1344,20 @@ async function streetDuelChampionshipText(chat){
       SELECT challenger_chat_id AS chat_id,challenger_name AS name,is_draw,
         (winner_chat=challenger_chat_id) AS won,
         (NOT is_draw AND winner_chat IS DISTINCT FROM challenger_chat_id) AS lost,
-        CASE WHEN is_draw THEN 0 WHEN winner_chat=challenger_chat_id THEN payout_amount-stake ELSE -stake END AS net
+        CASE WHEN winner_chat=challenger_chat_id THEN 3 WHEN is_draw THEN 1 ELSE 0 END AS points
       FROM finished
       UNION ALL
       SELECT opponent_chat_id AS chat_id,opponent_name AS name,is_draw,
         (winner_chat=opponent_chat_id) AS won,
         (NOT is_draw AND winner_chat IS DISTINCT FROM opponent_chat_id) AS lost,
-        CASE WHEN is_draw THEN 0 WHEN winner_chat=opponent_chat_id THEN payout_amount-stake ELSE -stake END AS net
+        CASE WHEN winner_chat=opponent_chat_id THEN 3 WHEN is_draw THEN 1 ELSE 0 END AS points
       FROM finished WHERE opponent_chat_id IS NOT NULL
     ),
     ranked AS (
       SELECT chat_id,MAX(name) AS name,COUNT(*)::integer AS duels,
         SUM(won::integer)::integer AS wins,SUM(lost::integer)::integer AS losses,
-        SUM(is_draw::integer)::integer AS draws,SUM(net)::bigint AS net_profit,
-        ROW_NUMBER() OVER(ORDER BY SUM(won::integer) DESC,SUM(net) DESC,COUNT(*) DESC,MAX(name)) AS place
+        SUM(is_draw::integer)::integer AS draws,SUM(points)::integer AS points,
+        ROW_NUMBER() OVER(ORDER BY SUM(points) DESC,SUM(won::integer) DESC,COUNT(*) DESC,MAX(name)) AS place
       FROM participants GROUP BY chat_id
     )
     SELECT * FROM ranked ORDER BY place
@@ -1368,11 +1368,11 @@ async function streetDuelChampionshipText(chat){
   const lines=rows.slice(0,10).map(r=>
     (r.place<=3?["🥇","🥈","🥉"][Number(r.place)-1]:String(r.place)+".")+" "+String(r.name||"Перекуп").slice(0,22)+
     "\\n   🏁 "+r.wins+" побед · "+r.losses+" поражений · "+r.draws+" ничьих"+
-    "\\n   📈 "+(Number(r.net_profit)>=0?"+":"")+fmt(r.net_profit)
+    "\\n   ⭐ "+r.points+" очков
   );
   const own=rows.find(r=>String(r.chat_id)===String(chat));
   lines.push("");
-  if(own)lines.push("Твоя позиция: №"+own.place+" · "+own.wins+" побед · "+(Number(own.net_profit)>=0?"+":"")+fmt(own.net_profit));
+  if(own)lines.push("Твоя позиция: №"+own.place+" · "+own.wins+" побед · "+own.points+" очков");
   else lines.push("Ты ещё не участвовал в дуэлях этого сезона.");
   lines.push("Участников сезона: "+rows.length);
   return "🏆 ЧЕМПИОНАТ AUTOFLIP\\nСезон: "+month+"\\n\\n"+lines.join("\\n");
