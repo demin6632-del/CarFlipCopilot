@@ -33,3 +33,29 @@ A lease can make abandoned claims retryable, but it does not close the commit/ac
 ## Current decision
 
 The existing code has transaction boundaries around portions of the game engine, but not one proven transaction boundary around every update type and its Telegram side effects. A thin HTTP endpoint plus a separate inbox would create a false sense of safety. Webhook rollout remains blocked until the common transactional command path and outbox are implemented and tested.
+
+
+## Follow-up code-path audit (2026-12-01)
+
+A second pass over `relay/autonomous-game.js` confirms that the current state transaction helper is not a universal Telegram-update transaction boundary.
+
+### Concrete paths found
+
+- `withState(chat, firstName, mutate, callbackId)` locks one player's state row and commits the state, economy ledger, and vehicle plate registry together. Its optional deduplication key is a Telegram **callback query ID**, not the enclosing Telegram `update_id`.
+- `handleText()` has a marketplace listing path that calls `createMarketplaceListing()` first, then separately calls `withState()` to clear `pendingMarketplaceListing`, and only then sends the confirmation. A crash between those operations can leave the listing created while the player's state still looks pending. A retried text update may attempt the listing again.
+- Container battle operations (`createContainerBattle`, `joinContainerBattle`, `finishContainerBattle`) perform their own PostgreSQL transactions and mutate one or more player states plus battle rows. They do not receive a Telegram `update_id` as a transaction key.
+- Street-duel operations (`createStreetDuel`, `cancelStreetDuel`, `joinStreetDuel`) also own transactions and mutate player state plus duel rows. Their current function signatures do not provide a common Telegram update journal.
+- Several read/display callbacks call screen functions and send Telegram messages without going through `withState()`; these still need a clear success/error contract, even when they do not mutate money.
+
+### Required implementation order
+
+1. Introduce a command execution context carrying `update_id`, chat/user identity, and a transaction/outbox handle. Do not silently infer this identity from callback IDs.
+2. Refactor each state-changing service function to accept that context and insert/check the update journal row **inside the same SQL transaction** as its mutation. Cover marketplace, container battles, street duels, and regular `withState()` mutations.
+3. Resolve the marketplace text-flow split by moving listing creation and pending-state clearing into one transaction, or make the listing operation independently idempotent with a durable request key and a recoverable state transition.
+4. Write outgoing messages to a transactional outbox alongside the command result. A separate sender drains the outbox and records delivery attempts. Document that Telegram sends cannot be made strictly exactly-once if Telegram does not accept an idempotency key.
+5. Refactor update dispatch so handler errors propagate. Do not send a success acknowledgement to Cloudflare Queue until the database transaction has committed and required outbox records exist.
+6. Add integration tests against the isolated test database for duplicate `update_id`, duplicate callback ID, concurrent deliveries, process crash around commit, and replay after a partial external side effect.
+
+### Rollout gate
+
+The webhook backend remains **not implemented and not deployable** until the above paths are covered. In particular, callback-query deduplication alone must not be described as Telegram-update idempotency. The current Worker PR remains a scaffold only.
