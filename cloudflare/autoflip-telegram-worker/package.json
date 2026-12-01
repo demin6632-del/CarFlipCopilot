@@ -1,0 +1,11 @@
+{
+  "name": "autoflip-cloudflare-telegram-worker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=20.9.0"
+  }
+}
