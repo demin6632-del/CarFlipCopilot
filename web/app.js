@@ -40,6 +40,45 @@
   const money = (value) => new Intl.NumberFormat("ru-RU").format(value) + " ₽";
   const setStatus = (message) => { status.textContent = message; };
 
+  function renderGarage(garage) {
+    const section = document.querySelector("#profile-vehicles");
+    const list = document.querySelector("#profile-vehicles-list");
+    const count = document.querySelector("#profile-vehicles-count");
+    if (!section || !list || !count) return;
+    list.replaceChildren();
+    count.textContent = String(garage.length);
+    section.hidden = false;
+    if (!garage.length) {
+      const empty = document.createElement("p");
+      empty.className = "profile-vehicle-empty";
+      empty.textContent = "В гараже пока нет автомобилей.";
+      list.append(empty);
+      return;
+    }
+    for (const car of garage) {
+      const item = document.createElement("article");
+      item.className = "profile-vehicle";
+      const title = document.createElement("b");
+      title.textContent = car.model + (car.year ? " · " + car.year : "");
+      const meta = document.createElement("span");
+      meta.textContent = [car.plate, Number(car.mileage).toLocaleString("ru-RU") + " км", "Состояние " + car.condition + "%"].filter(Boolean).join(" · ");
+      const price = document.createElement("small");
+      price.textContent = "Покупка: " + money(car.buyPrice) + " · Рынок: " + money(car.marketPrice);
+      const status = document.createElement("small");
+      status.className = car.listed ? "is-listed" : "";
+      status.textContent = car.listed ? "Выставлена на общем рынке" : "В гараже";
+      item.append(title, meta, price, status);
+      list.append(item);
+    }
+  }
+
+  async function loadGarage() {
+    const response = await fetch("/api/garage", { credentials: "same-origin", cache: "no-store" });
+    if (!response.ok) return;
+    const body = await response.json();
+    if (body.ok && Array.isArray(body.garage)) renderGarage(body.garage);
+  }
+
   function showProfile(profile) {
     document.querySelector("#profile-name").textContent = profile.player.name;
     document.querySelector("#profile-level").textContent = "Уровень " + profile.player.level + " • " + profile.player.xp + " XP";
@@ -49,6 +88,7 @@
     profileState.textContent = "✓ ИГРОВОЙ ПРОФИЛЬ ПОДКЛЮЧЁН";
     profileState.classList.add("is-connected");
     challenge.hidden = true;
+    loadGarage().catch(() => {});
   }
 
   async function loadProfile() {
