@@ -1045,13 +1045,13 @@ async function joinStreetDuel(chat,name,duelId){
     const challenger=states.get(String(duel.challenger_chat_id)),opponent=states.get(String(chat));
     if(!challenger||!opponent){await client.query("ROLLBACK");return {ok:false,reason:"no_profile"};}
     ensureVehiclePlates(challenger);ensureVehiclePlates(opponent);
-    if(!Array.isArray(opponent.garage)||!opponent.garage.length){await client.query("ROLLBACK");return {ok:false,reason:"no_car"};}
     if(Number(duel.stake)>0){
       addTx(challenger,"street_duel_refund",Number(duel.stake),"Возврат старой ставки за отключённую дуэль №"+duel.id);
       await client.query("UPDATE autonomous_game_state SET state=$2::jsonb,updated_at=now() WHERE chat_id=$1",[String(duel.challenger_chat_id),JSON.stringify(challenger)]);
       const cancelled=await client.query("UPDATE autonomous_street_duels SET status='cancelled',result=$2::jsonb,finished_at=now() WHERE id=$1 RETURNING *",[duel.id,JSON.stringify({winnerName:"Ставки отключены",payout:Number(duel.stake),fee:0,legacyRefunded:true})]);
       await client.query("COMMIT");return {ok:false,reason:"legacy_refunded",duel:cancelled.rows[0]};
     }
+    if(!Array.isArray(opponent.garage)||!opponent.garage.length){await client.query("ROLLBACK");return {ok:false,reason:"no_car"};}
     const opponentCar=opponent.garage.slice().sort((a,b)=>streetDuelPower(b)-streetDuelPower(a))[0];
     const opponentPower=streetDuelPower(opponentCar);
     const challengerPower=Number(duel.challenger_power)||streetDuelPower(duel.challenger_car);
