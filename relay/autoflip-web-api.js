@@ -120,7 +120,13 @@ function createAutoflipWebApiServer(options = {}) {
 
   function originAllowed(req) {
     const origin = req.headers.origin;
-    return typeof origin === "string" && allowedOrigins.has(origin);
+    if (typeof origin !== "string") return false;
+    try {
+      const parsed = new URL(origin);
+      return parsed.protocol === "https:" && (allowedOrigins.has(origin) || allowedOrigins.has(parsed.host));
+    } catch {
+      return false;
+    }
   }
 
   function rateLimited(key) {
