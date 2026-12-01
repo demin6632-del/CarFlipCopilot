@@ -197,11 +197,14 @@ async function handleMessage(m){
   const command=text.split(/\s/,1)[0].split("@")[0].toLowerCase();
   const controlActions={"🚗 Рынок":"market","🌐 Общий рынок":"pmarket","🚘 Мои объявления":"pmarket_mine","🏠 Гараж":"garage","📅 Сегодня":"day","📋 Контракты":"contracts","🔢 Номера":"plates","📊 Статистика":"stats","🏦 Банк":"finance","🏆 Рейтинг игроков":"leaderboard","📦 Контейнеры":"containers","⚔️ Сражения":"battle","🏁 Уличные дуэли":"duel","🏆 Чемпионат":"championship","🏠 Главное меню":"home","⬅️ В меню":"home"};
   if(controlActions[text]) return autonomousGame.handleCallback(chat,"ag:"+controlActions[text],m.from?.first_name||"Перекуп",(c,t,extra)=>send(c,t,extra));
-  if(command==="/link") return send(chat,"🔐 Для привязки нужен одноразовый код, выпущенный сайтом AUTOFLIP. Пока выдача кодов на сайте не подключена. Не отправляй пароли или коды от других сервисов.");
-  if(text.startsWith("/link ")){
+  const linkCommand = text.match(/^\/link(?:@([A-Za-z0-9_]+))?(?:\s+(.+))?$/i);
+  if(linkCommand && (!linkCommand[1] || linkCommand[1].toLowerCase() === String(process.env.GAME_BOT_USERNAME || "").replace(/^@/, "").toLowerCase())){
+    const linkCode = (linkCommand[2] || "").trim();
+    if(!linkCode) return send(chat,"🔐 Для привязки открой сайт AUTOFLIP внутри Telegram, получи одноразовый код и отправь /link КОД. Не отправляй пароли или коды от других сервисов.");
+    if(m.chat?.type!=="private") return send(chat,"🔒 Для безопасности привязка разрешена только в личном чате с ботом.");
     if(m.chat?.type!=="private") return send(chat,"🔒 Для безопасности привязка разрешена только в личном чате с ботом.");
     if(!Number.isSafeInteger(m.from?.id)||m.from.id<=0) return send(chat,"Не удалось проверить Telegram-пользователя. Открой личный чат с ботом и повтори.");
-    const code=text.slice(command.length).trim();
+    const code=linkCode;
     try{
       const pool=await pollStateDb();
       if(!pool)return send(chat,"Привязка временно недоступна: база данных не подключена.");
