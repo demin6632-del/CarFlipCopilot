@@ -8,6 +8,7 @@
   <title>AUTOFLIP — автомобильный мир игроков</title>
   <link rel="preconnect" href="https://images.unsplash.com">
   <link rel="stylesheet" href="./styles.css">
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <script src="./app.js" defer></script>
 </head>
 <body>
@@ -69,7 +70,35 @@
       </div>
     </section>
 
-    <section class="section account-section" id="account"><div class="container account-layout"><div><div class="eyebrow">04 / ЕДИНЫЙ АККАУНТ</div><h2>ОДИН ПРОФИЛЬ.<br><em>ВЕСЬ AUTOFLIP.</em></h2><p>Сайт и Telegram Mini App будут использовать общий аккаунт. Личный кабинет, гараж и баланс появятся после подключения и проверки безопасного серверного API.</p><span class="account-note">ИНТЕРФЕЙС ЛИЧНОГО КАБИНЕТА ГОТОВИТСЯ</span><p><a class="button button-primary" href="https://t.me/autoflip_test_bot" target="_blank" rel="noopener noreferrer">ОТКРЫТЬ TELEGRAM-БОТА ↗</a></p></div><div class="profile-mock"><div class="profile-head"><span>AUTOFLIP / PROFILE</span><span class="mock-badge">PREVIEW</span></div><div class="profile-user"><div class="profile-avatar">AF</div><div><b>ТВОЙ ПРОФИЛЬ</b><small>Персональная панель игрока</small></div></div><div class="profile-stats"><div><small>ГАРАЖ</small><b>—</b></div><div><small>БАЛАНС</small><b>— ₽</b></div><div><small>РЕПУТАЦИЯ</small><b>—</b></div></div><div class="profile-lock"><span>◈</span> ПОДКЛЮЧЕНИЕ БУДЕТ ПОЗЖЕ</div></div></div></section>
+    <section class="section account-section" id="account">
+      <div class="container account-layout">
+        <div>
+          <div class="eyebrow">04 / ЕДИНЫЙ АККАУНТ</div>
+          <h2>ОДИН ПРОФИЛЬ.<br><em>ВЕСЬ AUTOFLIP.</em></h2>
+          <p>Войди через Telegram Mini App. После безопасной привязки сайт покажет данные существующего игрового профиля — без отдельного аккаунта и второго баланса.</p>
+          <div class="account-auth">
+            <button class="button button-primary" id="account-login" type="button">ВОЙТИ ЧЕРЕЗ TELEGRAM ↗</button>
+            <p class="account-auth-status" id="account-status" role="status" aria-live="polite">Открой сайт из Telegram, чтобы начать вход.</p>
+            <div class="account-challenge" id="account-challenge" hidden>
+              <span>ОДНОРАЗОВЫЙ КОД ПРИВЯЗКИ</span>
+              <code id="account-link-code"></code>
+              <p>Открой личный чат с <a href="https://t.me/autoflip_test_bot" target="_blank" rel="noopener noreferrer">@autoflip_test_bot</a> и отправь боту команду <b>/link КОД</b>. Затем вернись сюда и нажми кнопку входа ещё раз.</p>
+            </div>
+          </div>
+          <span class="account-note">ЕДИНЫЙ ПРОФИЛЬ • TELEGRAM AUTH</span>
+        </div>
+        <div class="profile-mock" id="account-profile" aria-live="polite">
+          <div class="profile-head"><span>AUTOFLIP / PROFILE</span><span class="mock-badge">TELEGRAM</span></div>
+          <div class="profile-user"><div class="profile-avatar">AF</div><div><b id="profile-name">ТВОЙ ПРОФИЛЬ</b><small id="profile-level">Личный кабинет игрока</small></div></div>
+          <div class="profile-stats">
+            <div><small>ГАРАЖ</small><b id="profile-garage">—</b></div>
+            <div><small>БАЛАНС</small><b id="profile-balance">— ₽</b></div>
+            <div><small>РЕПУТАЦИЯ</small><b id="profile-respect">—</b></div>
+          </div>
+          <div class="profile-lock" id="profile-state"><span>◈</span> ОЖИДАЕТ ВХОДА</div>
+        </div>
+      </div>
+    </section>
 
     <section class="section roadmap-section" id="roadmap"><div class="container"><div class="section-topline"><span>05 — ДОРОЖНАЯ КАРТА</span><span>РАЗРАБАТЫВАЕМ ПОЭТАПНО</span></div><div class="roadmap-heading"><h2>СНАЧАЛА НАДЁЖНО.<br><em>ЗАТЕМ МАСШТАБНО.</em></h2><p>Не выдаём планы за готовые функции. Каждый этап должен пройти тестирование до подключения к реальным игрокам.</p></div><div class="roadmap-list">
       <div class="roadmap-item done"><span class="roadmap-number">01</span><div><small>ОСНОВА ИГРЫ</small><h3>Сервер и экономика</h3><p>Базовые игровые системы и сохранение профилей.</p></div><b>ОСНОВА ЕСТЬ</b></div>
