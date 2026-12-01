@@ -71,11 +71,6 @@ function readJson(req) {
   });
 }
 
-function getClientIp(req) {
-  // Do not trust X-Forwarded-For: it is spoofable unless the proxy chain is configured explicitly.
-  return req.socket?.remoteAddress || "unknown";
-}
-
 function profileDto(state) {
   if (!state || typeof state !== "object" || !state.player || typeof state.player !== "object") return null;
   const player = state.player;
@@ -126,9 +121,8 @@ function createAutoflipWebApiServer(options = {}) {
     return typeof origin === "string" && allowedOrigins.has(origin);
   }
 
-  function rateLimited(req) {
+  function rateLimited(key) {
     const now = nowSeconds();
-    const key = getClientIp(req);
     const entry = rateLimits.get(key);
     if (!entry || now - entry.startedAt >= 60) {
       rateLimits.set(key, { startedAt: now, count: 1 });
@@ -160,13 +154,13 @@ function createAutoflipWebApiServer(options = {}) {
 
       if (req.method === "POST" && req.url === "/api/auth/telegram") {
         if (!originAllowed(req)) return json(res, 403, { ok: false, error: "ORIGIN_NOT_ALLOWED" });
-        if (rateLimited(req)) return json(res, 429, { ok: false, error: "RATE_LIMITED" });
         if (!String(req.headers["content-type"] || "").toLowerCase().startsWith("application/json")) {
           return json(res, 415, { ok: false, error: "JSON_REQUIRED" });
         }
         const body = await readJson(req);
         const identity = validateTelegramWebAppInitData(body.initData, botToken, { now: nowSeconds() });
         if (!identity.ok) return json(res, 401, { ok: false, error: "TELEGRAM_AUTH_FAILED" });
+        if (rateLimited("telegram:" + identity.user.id)) return json(res, 429, { ok: false, error: "RATE_LIMITED" });
 
         await ensureWebApiSchema(pool);
         const link = await pool.query(
@@ -187,6 +181,7 @@ function createAutoflipWebApiServer(options = {}) {
           });
         }
 
+        await pool.query("DELETE FROM autoflip_web_sessions WHERE expires_at < now() OR revoked_at IS NOT NULL");
         const sessionId = crypto.randomBytes(32).toString("base64url");
         const csrfToken = crypto.randomBytes(32).toString("base64url");
         await pool.query(
