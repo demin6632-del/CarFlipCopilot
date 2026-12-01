@@ -6,6 +6,7 @@ const { acquireTelegramPollLock, releaseTelegramPollLock } = require("./telegram
 const autonomousGame = require("./autonomous-game");
 const { getWebsiteUrl, websiteWebAppButton } = require("./telegram-site-link");
 const { ensureAccountLinkSchema, consumeLinkChallenge } = require("./telegram-account-link");
+const { parseTelegramLinkCommand } = require("./telegram-link-command");
 
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || "";
 const API = "https://api.telegram.org/bot" + BOT_TOKEN;
@@ -197,9 +198,9 @@ async function handleMessage(m){
   const command=text.split(/\s/,1)[0].split("@")[0].toLowerCase();
   const controlActions={"🚗 Рынок":"market","🌐 Общий рынок":"pmarket","🚘 Мои объявления":"pmarket_mine","🏠 Гараж":"garage","📅 Сегодня":"day","📋 Контракты":"contracts","🔢 Номера":"plates","📊 Статистика":"stats","🏦 Банк":"finance","🏆 Рейтинг игроков":"leaderboard","📦 Контейнеры":"containers","⚔️ Сражения":"battle","🏁 Уличные дуэли":"duel","🏆 Чемпионат":"championship","🏠 Главное меню":"home","⬅️ В меню":"home"};
   if(controlActions[text]) return autonomousGame.handleCallback(chat,"ag:"+controlActions[text],m.from?.first_name||"Перекуп",(c,t,extra)=>send(c,t,extra));
-  const linkCommand = text.match(/^\/link(?:@([A-Za-z0-9_]+))?(?:\s+(.+))?$/i);
+  const linkCommand = parseTelegramLinkCommand(text);
   if(linkCommand){
-    const linkCode = (linkCommand[2] || "").trim();
+    const linkCode = linkCommand.code;
     if(!linkCode) return send(chat,"🔐 Для привязки открой сайт AUTOFLIP внутри Telegram, получи одноразовый код и отправь /link КОД. Не отправляй пароли или коды от других сервисов.");
     if(m.chat?.type!=="private") return send(chat,"🔒 Для безопасности привязка разрешена только в личном чате с ботом.");
     if(m.chat?.type!=="private") return send(chat,"🔒 Для безопасности привязка разрешена только в личном чате с ботом.");
