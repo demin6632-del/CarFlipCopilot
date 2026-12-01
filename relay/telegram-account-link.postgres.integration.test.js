@@ -3,7 +3,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
-const { Pool } = require("pg");
 const {
   ensureAccountLinkSchema,
   createLinkChallenge,
@@ -17,6 +16,7 @@ test("PostgreSQL account-link integration: expiry, cooldown, rollback and concur
   skip: !connectionString ? "Set AUTOFLIP_TEST_DATABASE_URL to a disposable PostgreSQL database" : false,
   timeout: 30000
 }, async () => {
+  const { Pool } = require("pg");
   const admin = new Pool({ connectionString, max: 2, connectionTimeoutMillis: 5000 });
   const schema = "autoflip_it_" + crypto.randomBytes(6).toString("hex");
   let pool;
