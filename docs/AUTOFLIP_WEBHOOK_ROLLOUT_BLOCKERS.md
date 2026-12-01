@@ -79,3 +79,12 @@ The webhook backend remains **not implemented and not deployable** until the abo
 - The context is consumed by callback paths that enter `withState()` and by the text-based purchase-negotiation state update. Ordinary text commands are not journaled unless they reach that specific transaction. Marketplace listing creation from text remains deliberately unjournaled because its listing write and player-state cleanup are separate transactions; other message-driven state changes still need migration.
 - This wiring does not add transactional Outbox delivery. The callback query is acknowledged to Telegram before game processing, and the game reply is still sent after commit. A crash in that gap can leave no user-visible response.
 - Do not enable this flag or webhook for any bot until all state-changing routes and outbound messages are made retry-safe and the isolated integration tests pass.
+
+
+## Outbox lease primitives (2026-12-01)
+
+- `telegram_outbox` now has `locked_at` and `last_error` columns added idempotently by the delivery-schema initializer.
+- `claimTelegramOutboxBatch()` leases due pending/failed messages using `FOR UPDATE SKIP LOCKED`, increments attempts, and can reclaim stale `sending` leases after a worker crash.
+- `markTelegramOutboxSent()` and `markTelegramOutboxFailed()` record completion or schedule a bounded retry delay.
+- These are database primitives only. There is not yet a production sender loop, Telegram API adapter, dead-letter policy, or integration that writes game replies to the outbox. A crash after Telegram accepts a send but before the sent status is stored can still cause a duplicate on retry; delivery is at-least-once, not exactly-once.
+- Do not enable webhook delivery until all state-changing operations enqueue their responses in the same transaction and a supervised sender is tested against the isolated bot/database.
