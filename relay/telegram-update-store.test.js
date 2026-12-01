@@ -83,8 +83,8 @@ test("commits game handler and outbox in one transaction before returning", asyn
     return [{ messageKey: "result-0", payload: { text: "Успех" } }];
   });
   assert.deepEqual(result, { duplicate: false, messagesQueued: 1 });
-  assert.ok(events.indexOf("BEGIN") < events.indexOf("INSERT INTO telegram_update_journal"));
-  assert.ok(events.indexOf("GAME_MUTATION") < events.indexOf("INSERT INTO telegram_outbox"));
+  assert.ok(events.indexOf("BEGIN") < events.findIndex(event => event.startsWith("INSERT INTO telegram_update_journal(")));
+  assert.ok(events.indexOf("GAME_MUTATION") < events.findIndex(event => event.startsWith("INSERT INTO telegram_outbox(")));
   assert.ok(events.indexOf("COMMIT") < events.indexOf("RELEASE"));
 });
 
