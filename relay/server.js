@@ -353,7 +353,8 @@ server.on("upgrade",(req,socket)=>{
     if(msg.type==="attachment_start"){
       const id=String(msg.id||"");
       const size=Number(msg.size);
-      pruneUploads();\n      if(!/^[a-f0-9-]{36}$/i.test(id)||uploads.has(id)||uploads.size>=30||
+      pruneUploads();
+      if(!/^[a-f0-9-]{36}$/i.test(id)||uploads.has(id)||uploads.size>=30||
          !Number.isFinite(size)||size>50*1024*1024||size< -1)continue;
       const file=path.join(uploadDir,crypto.randomUUID()+"_"+safeName(msg.name));
       uploads.set(id,{id,name:safeName(msg.name),mime:String(msg.mime||"application/octet-stream").slice(0,120),size,time:Date.now(),chunks:0,receivedBytes:0,complete:false,file});
