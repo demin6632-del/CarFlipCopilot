@@ -5,6 +5,7 @@ on:
       - "relay/telegram-update-store.js"
       - "relay/telegram-update-store.test.js"
       - "relay/autonomous-game.js"
+      - "relay/telegram-bot.js"
       - "package.json"
       - ".github/workflows/autoflip-telegram-store-check.yml"
   push:
@@ -24,4 +25,5 @@ jobs:
         with:
           node-version: "22"
       - run: node --check relay/autonomous-game.js
+      - run: node --check relay/telegram-bot.js
       - run: npm run test:telegram-delivery
