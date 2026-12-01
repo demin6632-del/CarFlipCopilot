@@ -2161,9 +2161,19 @@ async function handleCallback(chat,data,firstName,sendFn,answerFn,callbackId) {
       if(!c)return {text:"⚠️ Машина уже не в гараже.",markup:garageKeyboard(state)};
       const bits=String(id||"").split("|");
       sandbox.buildCar(c);
+      // Preview on an isolated copy so insufficient funds never leave a
+      // partially-mutated car state behind.
+      const previewCar=JSON.parse(JSON.stringify(c));
+      const preview=sandbox.actionFastener(previewCar,bits[1],bits[2],bits[3]);
+      if(!preview.ok){
+        const currentPart=sandbox.getPart(c,bits[2]);
+        return {text:"⚠️ "+(preview.reason==="already_removed"?"Крепёж уже снят.":preview.reason==="already_installed"?"Крепёж уже установлен.":preview.reason==="remove_first"?"Сначала сними крепёж.":"Операция с крепежом невозможна."),markup:sandboxFastenersKeyboard(c,currentPart)};
+      }
+      if(Number(preview.cost||0)>Number(state.player.balance||0))
+        return {text:"❌ Не хватает игровых денег на эту операцию.",markup:sandboxFastenersKeyboard(c,sandbox.getPart(c,bits[2]))};
       const result=sandbox.actionFastener(c,bits[1],bits[2],bits[3]);
       const part=sandbox.getPart(c,bits[2]);
-      if(!result.ok)return {text:"⚠️ "+(result.reason==="already_removed"?"Крепёж уже снят.":result.reason==="already_installed"?"Крепёж уже установлен.":result.reason==="remove_first"?"Сначала сними крепёж.":"Операция с крепежом невозможна."),markup:sandboxFastenersKeyboard(c,part)};
+      if(!result.ok)return {text:"⚠️ Операция уже недоступна. Обнови экран.",markup:sandboxFastenersKeyboard(c,part)};
       if(result.cost)addTx(state,"sandbox_fastener_"+bits[1],-result.cost,"Крепёж");
       if(result.revenue)addTx(state,"sandbox_fastener_sell",result.revenue,"Продажа крепежа");
       return {text:"✅ Крепёж обработан.\n\n"+sandboxFastenerText(result.fastener),markup:sandboxFastenersKeyboard(c,part)};
@@ -2174,11 +2184,18 @@ async function handleCallback(chat,data,firstName,sendFn,answerFn,callbackId) {
       const part=sandbox.getPart(c,bits[1]);
       const op=bits[2];
       if(!part)return {text:"⚠️ Деталь не найдена.",markup:sandboxSystemsKeyboard(c)};
-      const result=sandbox.actionPart(c,op,part.id);
-      if(!result.ok){
+      // Simulate first: paid actions are only committed after the balance
+      // check, so a failed payment cannot grant the upgrade for free.
+      const previewCar=JSON.parse(JSON.stringify(c));
+      const preview=sandbox.actionPart(previewCar,op,part.id);
+      if(!preview.ok){
         const reasons={part_removed:"Деталь уже снята.",remove_first:"Сначала сними деталь с автомобиля.",part_missing:"Деталь не найдена.",unknown_action:"Операция неизвестна."};
-        return {text:"⚠️ "+(reasons[result.reason]||"Операция невозможна."),markup:sandboxPartKeyboard(c,part)};
+        return {text:"⚠️ "+(reasons[preview.reason]||"Операция невозможна."),markup:sandboxPartKeyboard(c,part)};
       }
+      if(Number(preview.cost||0)>Number(state.player.balance||0))
+        return {text:"❌ Не хватает игровых денег на эту операцию.",markup:sandboxPartKeyboard(c,part)};
+      const result=sandbox.actionPart(c,op,part.id);
+      if(!result.ok)return {text:"⚠️ Операция уже недоступна. Обнови экран.",markup:sandboxPartKeyboard(c,part)};
       if(result.cost)addTx(state,"sandbox_"+op,-result.cost,op+" "+part.name);
       if(result.revenue)addTx(state,"sandbox_"+op,result.revenue,op+" "+part.name);
       return {text:"✅ ОПЕРАЦИЯ ВЫПОЛНЕНА\n\n"+sandboxPartText(part)+"\n\n⏱ Время: "+result.time+" ч"+(result.warning?"\n⚠️ История зафиксировала вмешательство.":""),markup:sandboxPartKeyboard(c,part)};
@@ -2187,8 +2204,13 @@ async function handleCallback(chat,data,firstName,sendFn,answerFn,callbackId) {
       if(!c)return {text:"⚠️ Машина уже не в гараже.",markup:garageKeyboard(state)};
       const bits=String(id||"").split("|");
       const op=bits[1];
+      const previewCar=JSON.parse(JSON.stringify(c));
+      const preview=sandbox.applyGlobalAction(previewCar,op);
+      if(!preview.ok)return {text:"⚠️ Операция невозможна.",markup:sandboxSystemsKeyboard(c)};
+      if(Number(preview.cost||0)>Number(state.player.balance||0))
+        return {text:"❌ Не хватает игровых денег на эту операцию.",markup:sandboxSystemsKeyboard(c)};
       const result=sandbox.applyGlobalAction(c,op);
-      if(!result.ok)return {text:"⚠️ Операция невозможна.",markup:sandboxSystemsKeyboard(c)};
+      if(!result.ok)return {text:"⚠️ Операция уже недоступна. Обнови экран.",markup:sandboxSystemsKeyboard(c)};
       if(result.cost)addTx(state,"sandbox_"+op,-result.cost,"Глобальная операция: "+op);
       return {text:"🛠 ГЛОБАЛЬНАЯ ОПЕРАЦИЯ\n\nОперация: "+op+"\n⏱ Время: "+result.time+" ч\n💵 Расход: "+fmt(result.cost||0),markup:sandboxSystemsKeyboard(c)};
     }
