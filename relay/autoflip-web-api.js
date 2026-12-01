@@ -310,7 +310,10 @@ function createAutoflipWebApiServer(options = {}) {
 if (require.main === module) {
   const databaseUrl = process.env.DATABASE_URL || "";
   const botToken = process.env.TELEGRAM_BOT_TOKEN || "";
-  const origins = String(process.env.AUTOFLIP_WEB_ALLOWED_ORIGINS || "").split(",").map((x) => x.trim()).filter(Boolean);
+  const origins = [
+    ...String(process.env.AUTOFLIP_WEB_ALLOWED_ORIGINS || "").split(",").map((x) => x.trim()).filter(Boolean),
+    process.env.RENDER_EXTERNAL_HOSTNAME || ""
+  ].filter(Boolean);
   if (!databaseUrl || !botToken || origins.length === 0) {
     console.error("AUTOFLIP WEB API requires DATABASE_URL, TELEGRAM_BOT_TOKEN and AUTOFLIP_WEB_ALLOWED_ORIGINS.");
     process.exit(1);
