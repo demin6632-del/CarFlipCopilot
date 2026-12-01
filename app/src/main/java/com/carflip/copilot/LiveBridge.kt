@@ -58,9 +58,10 @@ class LiveBridge(
             return
         }
         val u = url()
-        if (u.isBlank()) {
+        if (u.isBlank() || !u.startsWith("wss://", ignoreCase = true)) {
             prefs.edit().putBoolean("connected", false).apply()
             onStatus(false)
+            CopilotState.addEvent(context, "LIVE • подключение отклонено • требуется защищённый адрес wss://")
             return
         }
         reconnectScheduled = false
@@ -248,6 +249,7 @@ class LiveBridge(
     }
 
     private fun send(value: String) {
+        if (stopped || !connected || !remoteSharingEnabled()) return
         socket?.send(value)
     }
 
