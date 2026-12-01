@@ -5,7 +5,10 @@ const assert = require("node:assert/strict");
 const {
   validateUpdateId,
   claimUpdateInTransaction,
-  enqueueTelegramMessageInTransaction
+  enqueueTelegramMessageInTransaction,
+  claimTelegramOutboxBatch,
+  markTelegramOutboxSent,
+  markTelegramOutboxFailed
 } = require("./telegram-update-store");
 
 test("validates Telegram update ids", () => {
@@ -131,4 +134,54 @@ test("rejects coercible but invalid update ids", () => {
   for (const value of [null, undefined, true, false, "", " ", "01", "1.0", "1e2", {}, []]) {
     assert.throws(() => validateUpdateId(value), /non-negative safe integer/);
   }
+});
+
+
+test("leases due outbox messages atomically and reclaims expired sends", async () => {
+  let captured;
+  const pool = { query: async (sql, params) => {
+    captured = { sql, params };
+    return { rows: [{ id: 21, chat_id: "100", payload: { text: "hello" }, attempts: 2 }] };
+  }};
+  const rows = await claimTelegramOutboxBatch(pool, { botKey: "test-bot", limit: 5, leaseSeconds: 90 });
+  assert.equal(rows.length, 1);
+  assert.match(captured.sql, /FOR UPDATE SKIP LOCKED/);
+  assert.match(captured.sql, /status='sending'/);
+  assert.match(captured.sql, /locked_at < now\(\)/);
+  assert.deepEqual(captured.params, ["test-bot", 5, 90]);
+});
+
+test("validates outbox lease bounds before querying", async () => {
+  const pool = { query: async () => { throw new Error("should not query"); } };
+  await assert.rejects(() => claimTelegramOutboxBatch(pool, { botKey: "test-bot", limit: 0 }), /limit/);
+  await assert.rejects(() => claimTelegramOutboxBatch(pool, { botKey: "test-bot", leaseSeconds: 1 }), /leaseSeconds/);
+});
+
+test("marks an outbox message sent and clears its lease", async () => {
+  let captured;
+  const pool = { query: async (sql, params) => {
+    captured = { sql, params };
+    return { rowCount: 1 };
+  }};
+  assert.equal(await markTelegramOutboxSent(pool, { id: 21 }), true);
+  assert.match(captured.sql, /status='sent'/);
+  assert.match(captured.sql, /locked_at=NULL/);
+  assert.deepEqual(captured.params, [21]);
+});
+
+test("marks failed outbox message with bounded retry delay and error", async () => {
+  let captured;
+  const pool = { query: async (sql, params) => {
+    captured = { sql, params };
+    return { rowCount: 1 };
+  }};
+  assert.equal(await markTelegramOutboxFailed(pool, {
+    id: 22, error: new Error("Telegram unavailable"), retryAfterSeconds: 45
+  }), true);
+  assert.match(captured.sql, /status='failed'/);
+  assert.match(captured.sql, /next_attempt_at=now\(\)/);
+  assert.deepEqual(captured.params, [22, 45, "Telegram unavailable"]);
+  await assert.rejects(() => markTelegramOutboxFailed(pool, {
+    id: 22, error: "bad", retryAfterSeconds: 0
+  }), /retryAfterSeconds/);
 });
