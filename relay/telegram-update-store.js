@@ -4,8 +4,6 @@
 // IMPORTANT: callers MUST pass the same pg client/transaction that performs
 // the game mutation. This module deliberately does not open or commit a tx.
 
-const MAX_TEXT_LENGTH = 4096;
-
 function validateUpdateId(updateId) {
   const id = Number(updateId);
   if (!Number.isSafeInteger(id) || id < 0) {
@@ -83,9 +81,63 @@ async function enqueueTelegramMessageInTransaction(client, {
   return result.rowCount === 1;
 }
 
+
+/**
+ * Executes one update and stores its outgoing messages atomically.
+ *
+ * handler(client) must perform ALL game mutations using the supplied client
+ * and return an array of { messageKey, chatId, payload } objects.
+ * No Telegram network calls are allowed inside handler.
+ *
+ * The returned messages are merely committed outbox records; a separate
+ * dispatcher must deliver them. The caller must only acknowledge the
+ * Cloudflare Queue message after this function resolves.
+ */
+async function processUpdateTransaction(pool, {
+  botKey, updateId, chatId, updateKind
+}, handler) {
+  if (typeof handler !== "function") throw new TypeError("handler is required");
+  const client = await pool.connect();
+  let committed = false;
+  try {
+    await client.query("BEGIN");
+    const claimed = await claimUpdateInTransaction(client, {
+      botKey, updateId, chatId, updateKind
+    });
+    if (!claimed) {
+      await client.query("ROLLBACK");
+      return { duplicate: true, messagesQueued: 0 };
+    }
+
+    const messages = await handler(client);
+    if (messages != null && !Array.isArray(messages)) {
+      throw new TypeError("handler must return an array of outbox messages");
+    }
+    for (let i = 0; i < (messages || []).length; i++) {
+      const message = messages[i];
+      await enqueueTelegramMessageInTransaction(client, {
+        botKey,
+        updateId,
+        messageKey: message.messageKey || `result-${i}`,
+        chatId: message.chatId == null ? chatId : message.chatId,
+        payload: message.payload
+      });
+    }
+    await client.query("COMMIT");
+    committed = true;
+    return { duplicate: false, messagesQueued: (messages || []).length };
+  } catch (error) {
+    if (!committed) await client.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
 module.exports = {
   validateUpdateId,
   ensureTelegramDeliverySchema,
   claimUpdateInTransaction,
-  enqueueTelegramMessageInTransaction
+  enqueueTelegramMessageInTransaction,
+  processUpdateTransaction
 };
