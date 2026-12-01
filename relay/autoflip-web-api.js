@@ -2,7 +2,6 @@
 
 const http = require("node:http");
 const crypto = require("node:crypto");
-const { Pool } = require("pg");
 const { validateTelegramWebAppInitData } = require("./telegram-webapp-auth");
 const { ensureAccountLinkSchema, createLinkChallenge } = require("./telegram-account-link");
 
@@ -246,6 +245,7 @@ if (require.main === module) {
     console.error("AUTOFLIP WEB API requires DATABASE_URL, TELEGRAM_BOT_TOKEN and AUTOFLIP_WEB_ALLOWED_ORIGINS.");
     process.exit(1);
   }
+  const { Pool } = require("pg");
   const pool = new Pool({ connectionString: databaseUrl, ssl: { rejectUnauthorized: false }, max: 5, connectionTimeoutMillis: 5000 });
   const server = createAutoflipWebApiServer({ pool, botToken, allowedOrigins: origins });
   const port = Number(process.env.PORT || 10000);
