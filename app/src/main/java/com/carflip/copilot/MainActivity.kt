@@ -100,7 +100,43 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "Не удалось прочитать скриншот: ${e.message}", Toast.LENGTH_LONG).show()
         }
     }
-    private fun attach(uri: Uri) { val p = getSharedPreferences("live_bridge", 0); if (!p.getBoolean("remote_sharing_enabled", false)) { Toast.makeText(this, "Передача файлов выключена. Сначала разреши удалённую передачу в настройках конфиденциальности.", Toast.LENGTH_LONG).show(); return }; val url = p.getString("url", "") ?: ""; if (url.isBlank()) { Toast.makeText(this, "Сначала настрой канал «телефон ↔ Copilot».", Toast.LENGTH_LONG).show(); return }; Thread { val bridge = LiveBridge(this) {}; bridge.configure(url, p.getString("token", "") ?: ""); bridge.start(); Thread.sleep(700); val ok = bridge.sendAttachment(uri); runOnUiThread { Toast.makeText(this, if (ok) "Материал отправлен Copilot" else "Не удалось отправить материал. Проверь подключение.", Toast.LENGTH_SHORT).show() }; bridge.stop() }.start() }
+    private fun attach(uri: Uri) {
+        val p = getSharedPreferences("live_bridge", 0)
+        if (!p.getBoolean("remote_sharing_enabled", false)) {
+            Toast.makeText(this, "Передача файлов выключена. Сначала разреши удалённую передачу в настройках конфиденциальности.", Toast.LENGTH_LONG).show()
+            return
+        }
+        val url = p.getString("url", "") ?: ""
+        if (url.isBlank()) {
+            Toast.makeText(this, "Сначала настрой канал «телефон ↔ Copilot».", Toast.LENGTH_LONG).show()
+            return
+        }
+        Thread {
+            val bridge = LiveBridge(this) {}
+            try {
+                bridge.configure(url, p.getString("token", "") ?: "")
+                bridge.start()
+                var connected = false
+                for (attempt in 0 until 50) {
+                    if (bridge.isConnected()) {
+                        connected = true
+                        break
+                    }
+                    Thread.sleep(100)
+                }
+                val ok = connected && bridge.sendAttachment(uri)
+                runOnUiThread {
+                    Toast.makeText(
+                        this,
+                        if (ok) "Материал отправлен Copilot" else "Не удалось подключиться или отправить материал. Проверь wss://, токен и настройки конфиденциальности.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            } finally {
+                bridge.stop()
+            }
+        }.start()
+    }
     private fun handleIncomingIntent(i: Intent?) { if (i?.action == Intent.ACTION_SEND) i.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)?.let(::attach) else if (i?.action == Intent.ACTION_SEND_MULTIPLE) i.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)?.forEach(::attach) }
     private fun requestBatteryOptimizationExemption() { if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return; try { startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + packageName))) } catch (_: Exception) { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) } }
     private fun showPrivacyDialog() {
@@ -173,5 +209,5 @@ class MainActivity : AppCompatActivity() {
     }
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) { super.onActivityResult(requestCode, resultCode, data); if (requestCode == captureCode) { if (resultCode == Activity.RESULT_OK && data != null) { try { val serviceIntent = Intent(this, ScreenMonitorService::class.java).putExtra("resultCode", resultCode).putExtra("data", data); if (Build.VERSION.SDK_INT >= 26) startForegroundService(serviceIntent) else startService(serviceIntent); Toast.makeText(this, "Запускаю мониторинг…", Toast.LENGTH_SHORT).show() } catch (e: Exception) { CopilotState.addEvent(this, "CAPTURE • запуск сервиса • ${e.message}"); Toast.makeText(this, "Не удалось запустить мониторинг: ${e.message}", Toast.LENGTH_LONG).show() } } else { CopilotState.addEvent(this, "CAPTURE • пользователь отменил разрешение"); Toast.makeText(this, "Захват экрана отменён.", Toast.LENGTH_SHORT).show() } } }
     private fun showBridgeDialog() { val p = getSharedPreferences("live_bridge", 0); val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(20,0,20,0) }; val url = EditText(this).apply { hint = "Адрес relay"; setText(p.getString("url", "").takeIf { !it.isNullOrBlank() } ?: DEFAULT_RELAY_URL); isEnabled = false }; val token = EditText(this).apply { hint = "Вставь COPILOT_TOKEN"; inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD }; box.addView(url); box.addView(token); AlertDialog.Builder(this).setTitle("Канал «телефон ↔ Copilot»").setMessage("Адрес сервера уже настроен. Нужен секретный ключ COPILOT_TOKEN из Render. Перед проверкой соединения включи удалённую передачу в «Настройки передачи данных».").setView(box).setNegativeButton("Отмена", null).setPositiveButton("Сохранить и проверить") { _, _ -> val savedUrl = url.text.toString().trim(); val savedToken = token.text.toString().trim(); if (savedToken.isBlank()) { Toast.makeText(this, "Введи COPILOT_TOKEN из Render", Toast.LENGTH_LONG).show(); return@setPositiveButton }; LiveBridge(this) {}.configure(savedUrl, savedToken); CopilotState.addEvent(this, "LIVE • настройки канала сохранены • проверка соединения…"); Toast.makeText(this, "Проверяю соединение с Copilot…", Toast.LENGTH_SHORT).show(); checkBridgeConnection(savedUrl, savedToken) }.show() }
-    private fun checkBridgeConnection(url: String, token: String) { Thread { val bridge = LiveBridge(this) {}; bridge.configure(url, token); bridge.start(); var connected = false; repeat(8) { Thread.sleep(500); if (bridge.isConnected()) { connected = true; return@repeat } }; bridge.stop(); runOnUiThread { if (connected) { getSharedPreferences("live_bridge", 0).edit().putBoolean("connected", false).apply(); CopilotState.addEvent(this, "LIVE • проверка успешна • Relay доступен • тестовое соединение закрыто"); Toast.makeText(this, "✅ Relay доступен. Тестовое соединение закрыто. Запусти мониторинг для рабочего подключения.", Toast.LENGTH_LONG).show() } else { CopilotState.addEvent(this, "LIVE • проверка не пройдена • Relay не подключён"); Toast.makeText(this, "❌ Не удалось подключиться. Проверь COPILOT_TOKEN и статус Render.", Toast.LENGTH_LONG).show() }; refresh() } }.start() }
+    private fun checkBridgeConnection(url: String, token: String) { Thread { val bridge = LiveBridge(this) {}; bridge.configure(url, token); bridge.start(); var connected = false; for (attempt in 0 until 8) { if (bridge.isConnected()) { connected = true; break }; Thread.sleep(500) }; bridge.stop(); runOnUiThread { if (connected) { getSharedPreferences("live_bridge", 0).edit().putBoolean("connected", false).apply(); CopilotState.addEvent(this, "LIVE • проверка успешна • Relay доступен • тестовое соединение закрыто"); Toast.makeText(this, "✅ Relay доступен. Тестовое соединение закрыто. Запусти мониторинг для рабочего подключения.", Toast.LENGTH_LONG).show() } else { CopilotState.addEvent(this, "LIVE • проверка не пройдена • Relay не подключён"); Toast.makeText(this, "❌ Не удалось подключиться. Проверь COPILOT_TOKEN и статус Render.", Toast.LENGTH_LONG).show() }; refresh() } }.start() }
 }
