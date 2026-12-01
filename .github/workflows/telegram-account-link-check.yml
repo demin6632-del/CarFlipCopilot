@@ -1,0 +1,49 @@
+name: AUTOFLIP Telegram account-link checks
+
+on:
+  pull_request:
+    paths:
+      - "relay/telegram-account-link.js"
+      - "relay/telegram-account-link.test.js"
+      - "relay/autoflip-web-api.js"
+      - "relay/autoflip-web-api.test.js"
+      - "relay/telegram-account-link.postgres.integration.test.js"
+      - "relay/telegram-bot.js"
+      - "relay/telegram-link-command.js"
+      - "relay/telegram-link-command.test.js"
+      - "relay/package.json"
+      - ".github/workflows/telegram-account-link-check.yml"
+  push:
+    branches:
+      - "feature/autoflip-web-shell"
+    paths:
+      - "relay/telegram-account-link.js"
+      - "relay/telegram-account-link.test.js"
+      - "relay/autoflip-web-api.js"
+      - "relay/autoflip-web-api.test.js"
+      - "relay/telegram-account-link.postgres.integration.test.js"
+      - "relay/telegram-bot.js"
+      - "relay/package.json"
+      - ".github/workflows/telegram-account-link-check.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  account-link:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Test transactional account-link service
+        run: node --test relay/telegram-account-link.test.js
+      - name: Test Telegram /link command parser
+        run: node --test relay/telegram-link-command.test.js
+      - name: Test authenticated web API
+        run: node --test relay/autoflip-web-api.test.js
+      - name: Check optional PostgreSQL integration test (skips without isolated DB)
+        run: node --test relay/telegram-account-link.postgres.integration.test.js
+      - name: Syntax-check server modules
+        run: node --check relay/telegram-bot.js && node --check relay/autoflip-web-api.js

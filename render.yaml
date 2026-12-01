@@ -43,6 +43,20 @@ services:
           envVarKey: COPILOT_TOKEN
         sync: false
       - key: GAME_BOT_USERNAME
-        value: m0dsbeamngbot
+        value: autoflip_test_bot
       - key: BRIDGE_PORT
         value: "10000"
+
+  - type: web
+    name: autoflip-web-api
+    runtime: node
+    buildCommand: cd relay && npm install
+    startCommand: cd relay && npm run start:web
+    plan: free
+    autoDeployTrigger: checksPass
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false

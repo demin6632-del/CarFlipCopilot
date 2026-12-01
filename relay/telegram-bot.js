@@ -4,6 +4,9 @@ const https = require("https");
 const sharp = require("sharp");
 const { acquireTelegramPollLock, releaseTelegramPollLock } = require("./telegram-poll-lock");
 const autonomousGame = require("./autonomous-game");
+const { getWebsiteUrl, websiteWebAppButton } = require("./telegram-site-link");
+const { ensureAccountLinkSchema, consumeLinkChallenge } = require("./telegram-account-link");
+const { parseTelegramLinkCommand } = require("./telegram-link-command");
 
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || "";
 const API = "https://api.telegram.org/bot" + BOT_TOKEN;
@@ -164,7 +167,9 @@ async function registerBotCommands(){
     {command:"start",description:"Начать игру AUTOFLIP"},
     {command:"game",description:"Открыть AUTOFLIP"},
     {command:"perekup",description:"Открыть игру"},
-    {command:"help",description:"Помощь и правила"}
+    {command:"help",description:"Помощь и правила"},
+    {command:"site",description:"Открыть сайт AUTOFLIP"},
+    {command:"link",description:"Привязать игровой аккаунт"}
   ];
   for(let attempt=1;attempt<=5;attempt++){
     try{
@@ -193,9 +198,36 @@ async function handleMessage(m){
   const command=text.split(/\s/,1)[0].split("@")[0].toLowerCase();
   const controlActions={"🚗 Рынок":"market","🌐 Общий рынок":"pmarket","🚘 Мои объявления":"pmarket_mine","🏠 Гараж":"garage","📅 Сегодня":"day","📋 Контракты":"contracts","🔢 Номера":"plates","📊 Статистика":"stats","🏦 Банк":"finance","🏆 Рейтинг игроков":"leaderboard","📦 Контейнеры":"containers","⚔️ Сражения":"battle","🏁 Уличные дуэли":"duel","🏆 Чемпионат":"championship","🏠 Главное меню":"home","⬅️ В меню":"home"};
   if(controlActions[text]) return autonomousGame.handleCallback(chat,"ag:"+controlActions[text],m.from?.first_name||"Перекуп",(c,t,extra)=>send(c,t,extra));
-  if(command==="/help") return send(chat,"🧭 AUTOFLIP — ПОМОЩЬ\n\n/start — начать\n/game — открыть игру\n/perekup — открыть игру\n/help — эта помощь\n\nИспользуй кнопки внутри игры.",{reply_markup:{inline_keyboard:[[{text:"🎮 Открыть AUTOFLIP",callback_data:"ag:home"}]]}});
+  const linkCommand = parseTelegramLinkCommand(text);
+  if(linkCommand){
+    const linkCode = linkCommand.code;
+    if(!linkCode) return send(chat,"🔐 Для привязки открой сайт AUTOFLIP внутри Telegram, получи одноразовый код и отправь /link КОД. Не отправляй пароли или коды от других сервисов.");
+    if(m.chat?.type!=="private") return send(chat,"🔒 Для безопасности привязка разрешена только в личном чате с ботом.");
+    if(m.chat?.type!=="private") return send(chat,"🔒 Для безопасности привязка разрешена только в личном чате с ботом.");
+    if(!Number.isSafeInteger(m.from?.id)||m.from.id<=0) return send(chat,"Не удалось проверить Telegram-пользователя. Открой личный чат с ботом и повтори.");
+    const code=linkCode;
+    try{
+      const pool=await pollStateDb();
+      if(!pool)return send(chat,"Привязка временно недоступна: база данных не подключена.");
+      await ensureAccountLinkSchema(pool);
+      const linked=await consumeLinkChallenge(pool,{code,telegramUserId:m.from.id,privateChatId:chat,chatType:m.chat.type});
+      if(linked.ok)return send(chat,"✅ Telegram-аккаунт привязан к игровому профилю. Подключение веб-сессии будет следующим этапом.");
+      if(linked.reason==="ACCOUNT_ALREADY_LINKED")return send(chat,"Этот Telegram-аккаунт или игровой чат уже привязан. Автоматическая замена привязки запрещена.");
+      if(linked.reason==="TELEGRAM_USER_MISMATCH")return send(chat,"❌ Этот код выпущен для другого Telegram-аккаунта.");
+      return send(chat,"❌ Код недействителен или истёк. Получи новый код на сайте AUTOFLIP.");
+    }catch(error){
+      console.error("ACCOUNT LINK ERROR:",error?.message||error);
+      return send(chat,"⚠️ Не удалось выполнить привязку. Попробуй позже.");
+    }
+  }
+  if(command==="/help") return send(chat,"🧭 AUTOFLIP — ПОМОЩЬ\n\n/start — начать\n/game — открыть игру\n/perekup — открыть игру\n/site — открыть сайт\n/link КОД — привязать аккаунт\n/help — эта помощь\n\nИспользуй кнопки внутри игры.",{reply_markup:{inline_keyboard:[[{text:"🎮 Открыть AUTOFLIP",callback_data:"ag:home"}],...(websiteWebAppButton()?[[websiteWebAppButton()]]:[])]}});
+  if(command==="/site"){
+    const websiteButton=websiteWebAppButton();
+    if(!websiteButton)return send(chat,"🌐 Сайт AUTOFLIP пока не подключён к боту. Ссылка появится после публикации сайта.");
+    return send(chat,"🌐 Открой сайт AUTOFLIP. Игровой аккаунт и авторизация будут подключены отдельным этапом.",{reply_markup:{inline_keyboard:[[websiteButton]]}});
+  }
   if(command==="/start"||command==="/game"||command==="/perekup"){
-    await tg("sendMessage",{chat_id:chat,text:"🎮 КНОПКИ УПРАВЛЕНИЯ AUTOFLIP\nВыбирай раздел кнопками внизу. Вводить команды вручную не нужно.",reply_markup:{keyboard:[[{text:"🚗 Рынок"},{text:"🌐 Общий рынок"}],[{text:"🚘 Мои объявления"}],[{text:"🏠 Гараж"}],[{text:"📅 Сегодня"},{text:"📋 Контракты"}],[{text:"🔢 Номера"},{text:"📊 Статистика"}],[{text:"🏦 Банк"},{text:"🏆 Рейтинг игроков"}],[{text:"📦 Контейнеры"}],[{text:"⚔️ Сражения"}],[{text:"🏁 Уличные дуэли"}],[{text:"🏆 Чемпионат"}],[{text:"🏠 Главное меню"}]],resize_keyboard:true,is_persistent:true}});
+    await tg("sendMessage",{chat_id:chat,text:"🎮 КНОПКИ УПРАВЛЕНИЯ AUTOFLIP\nВыбирай раздел кнопками внизу. Вводить команды вручную не нужно.",reply_markup:{keyboard:(()=>{const rows=[[{text:"🚗 Рынок"},{text:"🌐 Общий рынок"}],[{text:"🚘 Мои объявления"}],[{text:"🏠 Гараж"}],[{text:"📅 Сегодня"},{text:"📋 Контракты"}],[{text:"🔢 Номера"},{text:"📊 Статистика"}],[{text:"🏦 Банк"},{text:"🏆 Рейтинг игроков"}],[{text:"📦 Контейнеры"}],[{text:"⚔️ Сражения"}],[{text:"🏁 Уличные дуэли"}],[{text:"🏆 Чемпионат"}],[{text:"🏠 Главное меню"}]];const websiteButton=websiteWebAppButton();if(websiteButton)rows.push([websiteButton]);return rows;})(),resize_keyboard:true,is_persistent:true}});
     return autonomousGame.handleText(chat,"/perekup",m.from?.first_name||"Перекуп",(c,t,extra)=>send(c,t,extra));
   }
   return autonomousGame.handleText(chat,text,m.from?.first_name||"Перекуп",(c,t,extra)=>send(c,t,extra));
