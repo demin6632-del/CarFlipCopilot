@@ -861,23 +861,23 @@ async function containerBattleForPlayer(chat) {
   return r.rows[0]||null;
 }
 function battleText(battle,chat) {
-  if(!battle)return "📦 КОНТЕЙНЕРНЫЕ СРАЖЕНИЯ\n\nОткрытых комнат пока нет. Создай комнату и пригласи других игроков.\n\nВзнос: 100 000 ₽ · до 10 участников.";
+  if(!battle)return "📦 КОНТЕЙНЕРНЫЕ СРАЖЕНИЯ\n\nОткрытых комнат пока нет. Создай бесплатную комнату и пригласи других игроков.\n\nВход бесплатный · до 10 участников · награды только рейтинговые.";
   const players=Array.isArray(battle.players)?battle.players:[];
   const results=Array.isArray(battle.results)?battle.results:[];
   const mine=players.find(x=>String(x.chatId)===String(chat));
   if(battle.status==="finished"){
-    const rows=results.slice().sort((a,b)=>a.rank-b.rank).map(x=>x.rank+". "+x.name+" — "+fmt(x.reward));
-    return ["🏁 РЕЗУЛЬТАТЫ КОНТЕЙНЕРНОЙ БИТВЫ #"+battle.id,"","Участников: "+players.length,"Твой результат: "+(results.find(x=>String(x.chatId)===String(chat))?.rank||"—")+" место","",""+rows.join("\n"),"","Награды уже зачислены на игровые счета."].join("\n");
+    const rows=results.slice().sort((a,b)=>a.rank-b.rank).map(x=>x.rank+". "+x.name);
+    return ["🏁 РЕЗУЛЬТАТЫ КОНТЕЙНЕРНОЙ БИТВЫ #"+battle.id,"","Участников: "+players.length,"Твой результат: "+(results.find(x=>String(x.chatId)===String(chat))?.rank||"—")+" место","",""+rows.join("\n"),"","Денежных ставок и выплат нет. Результат влияет только на рейтинг."].join("\n");
   }
-  return ["📦 КОНТЕЙНЕРНАЯ БИТВА #"+battle.id,"","Статус: набор участников","Взнос: "+fmt(battle.entry_fee),"Участников: "+players.length+"/10","",...players.map((x,i)=>(i+1)+". "+x.name+(String(x.chatId)===String(chat)?" · ты":"")),"",mine?"Ты уже в комнате. Ожидай начала битвы.":"Вступай в комнату, чтобы принять участие."].join("\n");
+  return ["📦 КОНТЕЙНЕРНАЯ БИТВА #"+battle.id,"","Статус: набор участников","Вход: бесплатно","Участников: "+players.length+"/10","",...players.map((x,i)=>(i+1)+". "+x.name+(String(x.chatId)===String(chat)?" · ты":"")),"",mine?"Ты уже в комнате. Ожидай начала битвы.":"Вступай бесплатно, чтобы принять участие."].join("\n");
 }
 function battleKeyboard(battle,chat) {
-  if(!battle)return {inline_keyboard:[[{text:"➕ Создать комнату · 100 000 ₽",callback_data:"ag:battle_create"}],[{text:"⬅️ Контейнеры",callback_data:"ag:containers"}]]};
+  if(!battle)return {inline_keyboard:[[{text:"➕ Создать бесплатную комнату",callback_data:"ag:battle_create"}],[{text:"⬅️ Контейнеры",callback_data:"ag:containers"}]]};
   if(battle.status==="finished")return {inline_keyboard:[[{text:"📦 Контейнеры",callback_data:"ag:containers"}],[{text:"⬅️ Главное меню",callback_data:"ag:home"}]]};
   const players=Array.isArray(battle.players)?battle.players:[];
   const mine=players.some(x=>String(x.chatId)===String(chat));
   return {inline_keyboard:[
-    ...(!mine&&players.length<10?[[{text:"⚔️ Вступить · "+fmt(battle.entry_fee),callback_data:"ag:battle_join:"+battle.id}]]:[]),
+    ...(!mine&&players.length<10?[[{text:"⚔️ Вступить бесплатно",callback_data:"ag:battle_join:"+battle.id}]]:[]),
     [{text:"🔄 Обновить комнату",callback_data:"ag:battle"}],
     ...(String(battle.owner_chat_id)===String(chat)&&players.length>=2?[[{text:"🏁 Начать битву",callback_data:"ag:battle_start:"+battle.id}]]:[]),
     [{text:"📦 Контейнеры",callback_data:"ag:containers"}]
@@ -895,14 +895,9 @@ async function createContainerBattle(chat,name) {
     const profile=await client.query("SELECT state FROM autonomous_game_state WHERE chat_id=$1 FOR UPDATE",[String(chat)]);
     if(!profile.rowCount){await client.query("ROLLBACK");return {ok:false,reason:"no_profile"};}
     const state=profile.rows[0].state;
-    if(Number(state.player?.balance||0)<100000){await client.query("ROLLBACK");return {ok:false,reason:"money"};}
-    state.player.balance-=100000;
-    state.transactions=Array.isArray(state.transactions)?state.transactions:[];
-    state.transactions.unshift({time:Date.now(),kind:"container_battle_entry",amount:-100000,balance:state.player.balance,description:"Взнос в контейнерную битву",profit:0});
-    state.transactions=state.transactions.slice(0,80);
-    if(callbackId){state.processedCallbacks.push(String(callbackId));state.processedCallbacks=state.processedCallbacks.slice(-80);}
+    if(callbackId){state.processedCallbacks=Array.isArray(state.processedCallbacks)?state.processedCallbacks:[];if(state.processedCallbacks.includes(String(callbackId))){await client.query("ROLLBACK");return {ok:false,reason:"duplicate"};}state.processedCallbacks.push(String(callbackId));state.processedCallbacks=state.processedCallbacks.slice(-80);}
     await client.query("UPDATE autonomous_game_state SET state=$2::jsonb,updated_at=now() WHERE chat_id=$1",[String(chat),JSON.stringify(state)]);
-    const r=await client.query("INSERT INTO autonomous_container_battles(status,owner_chat_id,entry_fee,players) VALUES('open',$1,100000,$2::jsonb) RETURNING id,status,owner_chat_id,entry_fee,players,results,created_at",[String(chat),JSON.stringify([{chatId:String(chat),name:String(name||"Перекуп")}])]);
+    const r=await client.query("INSERT INTO autonomous_container_battles(status,owner_chat_id,entry_fee,players) VALUES('open',$1,0,$2::jsonb) RETURNING id,status,owner_chat_id,entry_fee,players,results,created_at",[String(chat),JSON.stringify([{chatId:String(chat),name:String(name||"Перекуп"),entryFeePaid:false}])]);
     await client.query("COMMIT");return {ok:true,battle:r.rows[0]};
   }catch(e){await client.query("ROLLBACK").catch(()=>{});throw e;}finally{client.release();}
 }
@@ -921,14 +916,7 @@ async function joinContainerBattle(chat,name,battleId) {
     if(active.rowCount){await client.query("ROLLBACK");return {ok:false,reason:"other_room"};}
     const charge=await client.query("SELECT state FROM autonomous_game_state WHERE chat_id=$1 FOR UPDATE",[String(chat)]);
     if(!charge.rowCount){await client.query("ROLLBACK");return {ok:false,reason:"no_profile"};}
-    const state=charge.rows[0].state;
-    if(Number(state.player?.balance||0)<Number(battle.entry_fee)){await client.query("ROLLBACK");return {ok:false,reason:"money"};}
-    state.player.balance-=Number(battle.entry_fee);
-    state.transactions=Array.isArray(state.transactions)?state.transactions:[];
-    state.transactions.unshift({time:Date.now(),kind:"container_battle_entry",amount:-Number(battle.entry_fee),balance:state.player.balance,description:"Взнос в контейнерную битву #"+battle.id,profit:0});
-    state.transactions=state.transactions.slice(0,80);
-    await client.query("UPDATE autonomous_game_state SET state=$2::jsonb,updated_at=now() WHERE chat_id=$1",[String(chat),JSON.stringify(state)]);
-    players.push({chatId:String(chat),name:String(name||"Перекуп")});
+    players.push({chatId:String(chat),name:String(name||"Перекуп"),entryFeePaid:false});
     const upd=await client.query("UPDATE autonomous_container_battles SET players=$2::jsonb WHERE id=$1 RETURNING id,status,owner_chat_id,entry_fee,players,results,created_at",[battle.id,JSON.stringify(players)]);
     await client.query("COMMIT");return {ok:true,battle:upd.rows[0]};
   }catch(e){await client.query("ROLLBACK").catch(()=>{});throw e;}finally{client.release();}
@@ -944,24 +932,22 @@ async function startContainerBattle(chat,battleId) {
     const battle=r.rows[0], players=Array.isArray(battle.players)?battle.players:[];
     if(String(battle.owner_chat_id)!==String(chat)){await client.query("ROLLBACK");return {ok:false,reason:"owner"};}
     if(players.length<2){await client.query("ROLLBACK");return {ok:false,reason:"few"};}
-    const poolMoney=players.length*Number(battle.entry_fee), payout=Math.floor(poolMoney*.9);
     const ranked=players.map(x=>({...x,score:Math.random()})).sort((a,b)=>b.score-a.score);
-    const results=ranked.map((x,i)=>({...x,rank:i+1,reward:i===0?Math.floor(payout*(players.length===2?.65:.55)):i===1?Math.floor(payout*(players.length===2?.35:.30)):i===2?Math.floor(payout*.15):0}));
-    let paid=0;
-    for(const result of results){
-      if(!result.reward)continue;
-      const stateRow=await client.query("SELECT state FROM autonomous_game_state WHERE chat_id=$1 FOR UPDATE",[String(result.chatId)]);
-      if(!stateRow.rowCount)continue;
+    const results=ranked.map((x,i)=>({...x,rank:i+1,reward:0}));
+    let refunded=0;
+    for(const player of players){
+      const legacyPaid=player.entryFeePaid!==false;
+      const refund=legacyPaid?Math.max(0,Number(battle.entry_fee)||0):0;
+      if(!refund)continue;
+      const stateRow=await client.query("SELECT state FROM autonomous_game_state WHERE chat_id=$1 FOR UPDATE",[String(player.chatId)]);
+      if(!stateRow.rowCount)throw new Error("Cannot refund legacy container battle entry: player profile missing");
       const state=stateRow.rows[0].state;
-      state.player.balance=Number(state.player.balance||0)+result.reward;
-      state.transactions=Array.isArray(state.transactions)?state.transactions:[];
-      state.transactions.unshift({time:Date.now(),kind:"container_battle_prize",amount:result.reward,balance:state.player.balance,description:"Награда за "+result.rank+" место в битве #"+battle.id,profit:0});
-      state.transactions=state.transactions.slice(0,80);
-      await client.query("UPDATE autonomous_game_state SET state=$2::jsonb,updated_at=now() WHERE chat_id=$1",[String(result.chatId),JSON.stringify(state)]);
-      paid+=result.reward;
+      addTx(state,"container_battle_refund",refund,"Возврат старого взноса за бесплатную битву #"+battle.id);
+      await client.query("UPDATE autonomous_game_state SET state=$2::jsonb,updated_at=now() WHERE chat_id=$1",[String(player.chatId),JSON.stringify(state)]);
+      refunded+=refund;
     }
     const upd=await client.query("UPDATE autonomous_container_battles SET status='finished',results=$2::jsonb,finished_at=now() WHERE id=$1 RETURNING id,status,owner_chat_id,entry_fee,players,results,created_at,finished_at",[battle.id,JSON.stringify(results)]);
-    await client.query("COMMIT");return {ok:true,battle:upd.rows[0],paid};
+    await client.query("COMMIT");return {ok:true,battle:upd.rows[0],paid:0,refunded};
   }catch(e){await client.query("ROLLBACK").catch(()=>{});throw e;}finally{client.release();}
 }
 
