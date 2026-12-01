@@ -53,7 +53,7 @@ test("document has a language, viewport and main landmark", () => {
 });
 
 test("website provides direct links back to the official Telegram bot", () => {
-  const links = [...html.matchAll(/<a\\b[^>]*href="([^"]+)"/g)].map((match) => match[1]);
+  const links = [...html.matchAll(/<a\b[^>]*href="([^"]+)"/g)].map((match) => match[1]);
   assert.ok(links.filter((href) => href === "https://t.me/autoflip_test_bot").length >= 2);
   assert.match(html, /target="_blank" rel="noopener noreferrer"/);
 });
