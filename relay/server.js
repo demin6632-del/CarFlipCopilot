@@ -12,6 +12,22 @@ const uploadDir=process.env.UPLOAD_DIR||path.join(process.cwd(),"uploads");
 fs.mkdirSync(uploadDir,{recursive:true});
 let latest=null;
 const uploads=new Map();
+function removeUpload(id){
+ const item=uploads.get(id);
+ if(item?.file){try{fs.unlinkSync(item.file)}catch{}}
+ uploads.delete(id);
+}
+function pruneUploads(){
+ const cutoff=Date.now()-24*60*60*1000;
+ for(const [id,item] of uploads){
+  if(item.complete&&Number(item.time||0)<cutoff)removeUpload(id);
+ }
+ while(uploads.size>=30){
+  const oldest=[...uploads.entries()].filter(([,item])=>item.complete).sort((a,b)=>Number(a[1].time||0)-Number(b[1].time||0))[0];
+  if(!oldest)break;
+  removeUpload(oldest[0]);
+ }
+}
 let latestFrame=null;
 let aiBusy=false;
 let pendingFrame=null;
@@ -337,7 +353,7 @@ server.on("upgrade",(req,socket)=>{
     if(msg.type==="attachment_start"){
       const id=String(msg.id||"");
       const size=Number(msg.size);
-      if(!/^[a-f0-9-]{36}$/i.test(id)||uploads.has(id)||uploads.size>=30||
+      pruneUploads();\n      if(!/^[a-f0-9-]{36}$/i.test(id)||uploads.has(id)||uploads.size>=30||
          !Number.isFinite(size)||size>50*1024*1024||size< -1)continue;
       const file=path.join(uploadDir,crypto.randomUUID()+"_"+safeName(msg.name));
       uploads.set(id,{id,name:safeName(msg.name),mime:String(msg.mime||"application/octet-stream").slice(0,120),size,time:Date.now(),chunks:0,receivedBytes:0,complete:false,file});
@@ -350,7 +366,7 @@ server.on("upgrade",(req,socket)=>{
        if(encoded.length>70000||!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(encoded))continue;
        const chunk=Buffer.from(encoded,"base64");
        const next=u.receivedBytes+chunk.length;
-       if(next>50*1024*1024||(u.size>=0&&next>u.size)){try{fs.unlinkSync(u.file)}catch{};uploads.delete(u.id);continue}
+       if(next>50*1024*1024||(u.size>=0&&next>u.size)){removeUpload(u.id);continue}
        fs.appendFileSync(u.file,chunk);u.receivedBytes=next;u.chunks++;
       }
     }
@@ -360,7 +376,7 @@ server.on("upgrade",(req,socket)=>{
        u.complete=true;u.time=Date.now();
        broadcast({type:"attachment_received",id:u.id,name:u.name,mime:u.mime,size:u.receivedBytes,time:Date.now()},socket);
        analyzeAttachment(u);
-      }else if(u){try{fs.unlinkSync(u.file)}catch{};uploads.delete(u.id)}
+      }else if(u){removeUpload(u.id)}
     }
     broadcast(msg,socket);
    }catch(e){log("WS MESSAGE ERROR",String(e.message||e).slice(0,160))}
