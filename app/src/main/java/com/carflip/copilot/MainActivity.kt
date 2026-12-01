@@ -43,7 +43,7 @@ class MainActivity : AppCompatActivity() {
         status = text(); decision = text(19f); money = text(); vehicle = text(); deals = text(); plates = text(); events = text(); offers = text(); forecast = text(); actions = text(); attachments = text()
         card("Состояние Copilot", status); card("🎯 Что делать сейчас", decision); card("💰 Деньги и гараж", money); card("🚘 Текущая машина", vehicle); card("📊 Сделки", deals); card("🔖 Номера", plates); card("💬 Предложения покупателей", offers); card("📈 Прогноз сделки", forecast); card("🔧 Что дали улучшения", actions); card("🧠 Последние события", events); card("📎 Материалы", attachments)
         fun button(label: String, click: () -> Unit) = Button(this).apply { text = label; setOnClickListener { click() } }
-        root.addView(button("▶ Запустить мониторинг") { requestCapture() }); root.addView(button("■ Остановить мониторинг") { stopMonitoring() }); root.addView(button("👁 Показать панель Copilot") { sendOverlayCommand("SHOW_OVERLAY") }); root.addView(button("⚙ Разрешить панель поверх игры") { startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + packageName))) }); root.addView(button("🔋 Разрешить работу без ограничений") { requestBatteryOptimizationExemption() }); root.addView(button("📷 Добавить скриншот") { pickImage.launch(arrayOf("image/*")) }); root.addView(button("🎥 Добавить видео") { pickVideo.launch(arrayOf("video/*")) }); root.addView(button("📎 Добавить файл") { pickFile.launch(arrayOf("*/*")) }); root.addView(button("🔗 Настроить канал «телефон ↔ Copilot»") { showBridgeDialog() })
+        root.addView(button("🔐 Настройки передачи данных") { showPrivacyDialog() }); root.addView(button("▶ Запустить мониторинг") { requestCapture() }); root.addView(button("■ Остановить мониторинг") { stopMonitoring() }); root.addView(button("👁 Показать панель Copilot") { sendOverlayCommand("SHOW_OVERLAY") }); root.addView(button("⚙ Разрешить панель поверх игры") { startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + packageName))) }); root.addView(button("🔋 Разрешить работу без ограничений") { requestBatteryOptimizationExemption() }); root.addView(button("📷 Добавить скриншот") { pickImage.launch(arrayOf("image/*")) }); root.addView(button("🎥 Добавить видео") { pickVideo.launch(arrayOf("video/*")) }); root.addView(button("📎 Добавить файл") { pickFile.launch(arrayOf("*/*")) }); root.addView(button("🔗 Настроить канал «телефон ↔ Copilot»") { showBridgeDialog() })
         setContentView(ScrollView(this).apply { addView(root) }); handleIncomingIntent(intent); showLastCrashIfAny()
     }
     override fun onResume() { super.onResume(); handler.post(refreshTask) }
@@ -103,6 +103,47 @@ class MainActivity : AppCompatActivity() {
     private fun attach(uri: Uri) { val p = getSharedPreferences("live_bridge", 0); val url = p.getString("url", "") ?: ""; if (url.isBlank()) { Toast.makeText(this, "Сначала подключи канал «телефон ↔ Copilot».", Toast.LENGTH_LONG).show(); return }; Thread { val bridge = LiveBridge(this) {}; bridge.configure(url, p.getString("token", "") ?: ""); bridge.start(); Thread.sleep(700); val ok = bridge.sendAttachment(uri); runOnUiThread { Toast.makeText(this, if (ok) "Материал отправлен Copilot" else "Не удалось отправить материал", Toast.LENGTH_SHORT).show() }; bridge.stop() }.start() }
     private fun handleIncomingIntent(i: Intent?) { if (i?.action == Intent.ACTION_SEND) i.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)?.let(::attach) else if (i?.action == Intent.ACTION_SEND_MULTIPLE) i.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)?.forEach(::attach) }
     private fun requestBatteryOptimizationExemption() { if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return; try { startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + packageName))) } catch (_: Exception) { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) } }
+    private fun showPrivacyDialog() {
+        val prefs = getSharedPreferences("live_bridge", 0)
+        val sharing = CheckBox(this).apply {
+            text = "Разрешить передачу OCR и игровых данных на сервер AUTOFLIP"
+            isChecked = prefs.getBoolean("remote_sharing_enabled", false)
+        }
+        val frames = CheckBox(this).apply {
+            text = "Разрешить передачу изображений кадров экрана"
+            isChecked = prefs.getBoolean("remote_frames_enabled", false)
+            isEnabled = sharing.isChecked
+        }
+        sharing.setOnCheckedChangeListener { _, checked ->
+            if (!checked) frames.isChecked = false
+            frames.isEnabled = checked
+        }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(24, 8, 24, 0)
+            addView(sharing)
+            addView(frames)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Конфиденциальность AUTOFLIP")
+            .setMessage("По умолчанию передача выключена. Локальный OCR продолжает работать на телефоне. Включайте передачу только если доверяете серверу и понимаете, какие сведения отправляются. Выбор можно изменить в любой момент.")
+            .setView(content)
+            .setNegativeButton("Отмена", null)
+            .setPositiveButton("Сохранить") { _, _ ->
+                prefs.edit()
+                    .putBoolean("remote_sharing_enabled", sharing.isChecked)
+                    .putBoolean("remote_frames_enabled", sharing.isChecked && frames.isChecked)
+                    .apply()
+                if (CopilotState.monitoring(this)) {
+                    startService(Intent(this, ScreenMonitorService::class.java).setAction("RECONFIGURE_BRIDGE"))
+                }
+                CopilotState.addEvent(this, if (sharing.isChecked) "PRIVACY • удалённая передача включена" else "PRIVACY • удалённая передача выключена")
+                Toast.makeText(this, if (sharing.isChecked) "Настройки передачи сохранены" else "Удалённая передача выключена", Toast.LENGTH_LONG).show()
+                refresh()
+            }
+            .show()
+    }
+
     private fun requestCapture() {
         AlertDialog.Builder(this)
             .setTitle("Передача данных экрана")
