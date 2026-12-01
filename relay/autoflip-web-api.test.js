@@ -127,6 +127,7 @@ test("unlinked Telegram identity receives a one-time challenge but no session co
     assert.match(body.challenge.code, /^[A-Za-z0-9_-]{32,64}$/);
     assert.equal(body.challenge.expiresInSeconds, 300);
     assert.match(body.instructions, /\/link КОД/);
+    assert.match(body.instructions, /@autoflip_test_bot/);
     assert.equal(response.headers.get("set-cookie"), null);
     assert.ok(pool.calls.some((call) => call.query.startsWith("INSERT INTO autonomous_telegram_link_challenges")));
   });
