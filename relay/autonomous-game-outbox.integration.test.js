@@ -85,6 +85,42 @@ test("marketplace selection commits its player prompt to the outbox with game st
       cancelResult.rows[0].payload.extra?.reply_markup?.inline_keyboard?.[0]?.[0]?.callback_data,
       "ag:pmarket:0"
     );
+
+    const negotiationState = await game.load(chatId, "Outbox Integration");
+    const negotiationCar = negotiationState.market[0];
+    assert.ok(negotiationCar, "a market vehicle must remain for the negotiation test");
+    negotiationState.pendingPurchase = {
+      carId: negotiationCar.id,
+      awaitingOffer: true,
+      result: "counter"
+    };
+    await game.save(chatId, negotiationState);
+
+    await game.handleText(
+      chatId,
+      "1",
+      "Outbox Integration",
+      async (...args) => { sent.push(args); },
+      { botKey, updateId: updateId + 2, updateKind: "message" }
+    );
+
+    const negotiated = await game.load(chatId, "Outbox Integration");
+    assert.equal(negotiated.pendingPurchase?.carId, negotiationCar.id);
+    assert.equal(negotiated.pendingPurchase?.result, "counter");
+    assert.equal(sent.length, 0, "queued negotiation response must not also be sent directly");
+
+    const negotiationResult = await pool.query(
+      "SELECT chat_id,payload,status FROM telegram_outbox WHERE bot_key=$1 AND update_id=$2",
+      [botKey, String(updateId + 2)]
+    );
+    assert.equal(negotiationResult.rowCount, 1, "negotiation response must be queued in its transaction");
+    assert.equal(negotiationResult.rows[0].chat_id, String(chatId));
+    assert.equal(negotiationResult.rows[0].status, "pending");
+    assert.match(negotiationResult.rows[0].payload.text, /ТОРГ С ПРОДАВЦОМ/);
+    assert.equal(
+      negotiationResult.rows[0].payload.extra?.reply_markup?.inline_keyboard?.[0]?.[0]?.callback_data,
+      "ag:buy:" + negotiationCar.id
+    );
   } finally {
     await pool.query("DELETE FROM telegram_outbox WHERE bot_key=$1", [botKey]).catch(() => {});
     await pool.query("DELETE FROM telegram_update_journal WHERE bot_key=$1", [botKey]).catch(() => {});
