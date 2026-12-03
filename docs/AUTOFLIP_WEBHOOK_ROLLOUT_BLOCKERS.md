@@ -138,7 +138,7 @@ The webhook backend remains **not implemented and not deployable** until the abo
 - Added `createMarketplaceListingInTransaction(client, state, input)`, a service primitive that performs registry ownership checks and inserts the listing without opening, committing, or releasing a transaction.
 - `withState()` now passes its locked PostgreSQL client to async mutation callbacks. The price-text handler uses the shared client to create the listing, set `marketplaceListingId`, clear `pendingMarketplaceListing`, journal the update, and enqueue the confirmation before the single commit.
 - Known business-rule failures are converted into transactional player replies; unexpected database failures still roll back and propagate so a webhook queue can retry.
-- The previous non-atomic listing-creation blocker is resolved for this path, subject to the new PostgreSQL integration test passing. The original standalone marketplace service API remains available for existing callers.
+- The previous non-atomic listing-creation blocker is resolved for this path; the PostgreSQL integration test passed in Relay Telegram Bot Check run 999. The original standalone marketplace service API remains available for existing callers.
 
 ## Text-only shared game callback responses (2026-12-03)
 
