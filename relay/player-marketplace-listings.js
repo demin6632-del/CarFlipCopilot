@@ -108,59 +108,66 @@ async function createMarketplaceListing(pool, input) {
   }
 }
 
-async function cancelMarketplaceListing(pool, input) {
+async function cancelMarketplaceListingInTransaction(client, state, input) {
   const sellerChatId = String(input?.sellerChatId ?? "");
   const listingId = String(input?.listingId ?? "");
   if (!sellerChatId.trim()) throw marketplaceError("INVALID_SELLER", "Seller account is required");
   if (!UUID_RE.test(listingId)) throw marketplaceError("INVALID_LISTING_ID", "Listing ID is invalid");
+
+  const preview = await client.query(
+    "SELECT seller_chat_id FROM autonomous_marketplace_listings WHERE id=$1::uuid",
+    [listingId]
+  );
+  if (!preview.rowCount) throw marketplaceError("LISTING_NOT_FOUND", "Listing was not found");
+  if (String(preview.rows[0].seller_chat_id) !== sellerChatId) {
+    throw marketplaceError("NOT_SELLER", "Only the listing owner can cancel it");
+  }
+
+  const listingResult = await client.query(
+    "SELECT id,vehicle_uid,seller_chat_id,status FROM autonomous_marketplace_listings WHERE id=$1::uuid FOR UPDATE",
+    [listingId]
+  );
+  if (!listingResult.rowCount) throw marketplaceError("LISTING_NOT_FOUND", "Listing was not found");
+  const listing = listingResult.rows[0];
+  if (String(listing.seller_chat_id) !== sellerChatId) {
+    throw marketplaceError("NOT_SELLER", "Only the listing owner can cancel it");
+  }
+  if (listing.status !== "active") throw marketplaceError("LISTING_NOT_ACTIVE", "Listing is no longer active");
+
+  state.garage = Array.isArray(state.garage) ? state.garage : [];
+  const car = state.garage.find(item =>
+    String(item.vehicleUid) === String(listing.vehicle_uid) &&
+    String(item.marketplaceListingId || "") === listingId
+  );
+  if (!car) throw marketplaceError("LISTING_STATE_MISMATCH", "The listed vehicle lock could not be verified; no changes were made");
+
+  delete car.marketplaceListingId;
+  await client.query(
+    "UPDATE autonomous_marketplace_listings SET status='cancelled',updated_at=now() WHERE id=$1::uuid AND status='active'",
+    [listingId]
+  );
+  return { ok: true, listingId, vehicleUid: String(listing.vehicle_uid) };
+}
+
+async function cancelMarketplaceListing(pool, input) {
+  const sellerChatId = String(input?.sellerChatId ?? "");
+  if (!sellerChatId.trim()) throw marketplaceError("INVALID_SELLER", "Seller account is required");
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    const preview = await client.query(
-      "SELECT seller_chat_id FROM autonomous_marketplace_listings WHERE id=$1::uuid",
-      [listingId]
-    );
-    if (!preview.rowCount) throw marketplaceError("LISTING_NOT_FOUND", "Listing was not found");
-    if (String(preview.rows[0].seller_chat_id) !== sellerChatId) {
-      throw marketplaceError("NOT_SELLER", "Only the listing owner can cancel it");
-    }
-
-    // Keep a consistent lock order: player state first, then listing row.
     const stateResult = await client.query(
       "SELECT state FROM autonomous_game_state WHERE chat_id=$1 FOR UPDATE",
       [sellerChatId]
     );
     if (!stateResult.rowCount) throw marketplaceError("PROFILE_NOT_FOUND", "Seller profile was not found");
-    const listingResult = await client.query(
-      "SELECT id,vehicle_uid,seller_chat_id,status FROM autonomous_marketplace_listings WHERE id=$1::uuid FOR UPDATE",
-      [listingId]
-    );
-    if (!listingResult.rowCount) throw marketplaceError("LISTING_NOT_FOUND", "Listing was not found");
-    const listing = listingResult.rows[0];
-    if (String(listing.seller_chat_id) !== sellerChatId) {
-      throw marketplaceError("NOT_SELLER", "Only the listing owner can cancel it");
-    }
-    if (listing.status !== "active") throw marketplaceError("LISTING_NOT_ACTIVE", "Listing is no longer active");
-
     const state = stateResult.rows[0].state;
-    state.garage = Array.isArray(state.garage) ? state.garage : [];
-    const car = state.garage.find(item =>
-      String(item.vehicleUid) === String(listing.vehicle_uid) &&
-      String(item.marketplaceListingId || "") === listingId
-    );
-    if (!car) throw marketplaceError("LISTING_STATE_MISMATCH", "The listed vehicle lock could not be verified; no changes were made");
-
-    delete car.marketplaceListingId;
-    await client.query(
-      "UPDATE autonomous_marketplace_listings SET status='cancelled',updated_at=now() WHERE id=$1::uuid AND status='active'",
-      [listingId]
-    );
+    const result = await cancelMarketplaceListingInTransaction(client, state, input);
     await client.query(
       "UPDATE autonomous_game_state SET state=$2::jsonb,updated_at=now() WHERE chat_id=$1",
       [sellerChatId, JSON.stringify(state)]
     );
     await client.query("COMMIT");
-    return { ok: true, listingId, vehicleUid: String(listing.vehicle_uid) };
+    return result;
   } catch (error) {
     await client.query("ROLLBACK").catch(() => {});
     throw error;
@@ -317,6 +324,7 @@ module.exports = {
   createMarketplaceListing,
   createMarketplaceListingInTransaction,
   cancelMarketplaceListing,
+  cancelMarketplaceListingInTransaction,
   expireMarketplaceListings,
   normalizeBrowseOptions,
   listActiveMarketplaceListings,
