@@ -4,7 +4,7 @@
   "private": true,
   "description": "Workspace manifest for repository-level CI tests",
   "scripts": {
-    "test:telegram-delivery": "node --test relay/telegram-update-store.test.js"
+    "test:telegram-delivery": "node --test relay/telegram-update-store.test.js relay/telegram-outbox-worker.test.js"
   },
   "engines": {
     "node": ">=20"
