@@ -98,3 +98,12 @@ The webhook backend remains **not implemented and not deployable** until the abo
 - The sender is not yet enabled in any environment. No Render environment variables were changed. It currently has no eligible production game responses because existing handlers still call Telegram directly instead of inserting their response payloads into `telegram_outbox` in the same game transaction.
 - Delivery remains at-least-once: if Telegram accepts a message and the process crashes before `markTelegramOutboxSent`, a retry may send it again. The sender does not claim exactly-once semantics.
 - This is not sufficient to enable webhook mode. The game mutation/outbox integration, dispatcher acknowledgement order, text and service-owned transaction coverage, and isolated end-to-end testing remain rollout blockers.
+
+## First transactional game-response producer (2026-12-03)
+
+- The low-risk player-marketplace vehicle-selection callback now has an optional outbox producer in `withState()`.
+- When a trusted update context is present and `TELEGRAM_OUTBOX_WORKER_ENABLED=true`, the prompt asking the player to enter a listing price is inserted into `telegram_outbox` using the same PostgreSQL transaction that saves `pendingMarketplaceListing` and claims the Telegram update.
+- When the outbox sender is disabled, or the handler is running without a trusted update context, the existing direct Telegram send remains the fallback.
+- This is deliberately one callback path, not full coverage. Duplicate-update fallback notices, marketplace cancellation, listing creation from text, other game callbacks, and service-owned battle/duel transactions are not yet migrated.
+- The outbox payload is a text-only `sendMessage` with an inline keyboard; no media is involved.
+- This producer has not been enabled in any deployed environment. The Worker and webhook remain disabled.
