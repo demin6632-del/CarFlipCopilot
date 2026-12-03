@@ -58,6 +58,33 @@ test("marketplace selection commits its player prompt to the outbox with game st
       result.rows[0].payload.extra?.reply_markup?.inline_keyboard?.[0]?.[0]?.callback_data,
       "ag:pmarket_cancel_pending"
     );
+
+    await game.handleCallback(
+      chatId,
+      "ag:pmarket_cancel_pending",
+      "Outbox Integration",
+      async (...args) => { sent.push(args); },
+      async () => {},
+      "callback-" + randomUUID(),
+      { botKey, updateId: updateId + 1, updateKind: "callback_query" }
+    );
+
+    const cancelled = await game.load(chatId, "Outbox Integration");
+    assert.equal(cancelled.pendingMarketplaceListing, null);
+    assert.equal(sent.length, 0, "queued cancellation confirmation must not also be sent directly");
+
+    const cancelResult = await pool.query(
+      "SELECT chat_id,payload,status FROM telegram_outbox WHERE bot_key=$1 AND update_id=$2",
+      [botKey, String(updateId + 1)]
+    );
+    assert.equal(cancelResult.rowCount, 1, "cancellation confirmation must be queued in its transaction");
+    assert.equal(cancelResult.rows[0].chat_id, String(chatId));
+    assert.equal(cancelResult.rows[0].status, "pending");
+    assert.equal(cancelResult.rows[0].payload.text, "Выставление отменено.");
+    assert.equal(
+      cancelResult.rows[0].payload.extra?.reply_markup?.inline_keyboard?.[0]?.[0]?.callback_data,
+      "ag:pmarket:0"
+    );
   } finally {
     await pool.query("DELETE FROM telegram_outbox WHERE bot_key=$1", [botKey]).catch(() => {});
     await pool.query("DELETE FROM telegram_update_journal WHERE bot_key=$1", [botKey]).catch(() => {});
