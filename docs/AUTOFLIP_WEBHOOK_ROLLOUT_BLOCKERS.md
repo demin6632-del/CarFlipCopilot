@@ -123,3 +123,12 @@ The webhook backend remains **not implemented and not deployable** until the abo
 - If the Outbox feature flag or trusted update context is absent, the old direct-send behavior remains active.
 - Integration coverage now exercises a counter-offer and asserts that state plus the player response are committed together, with no direct duplicate send.
 - This only covers the purchase-negotiation reply path. Other plain-text routes and marketplace listing creation still need transactional integration before webhook rollout.
+
+## Opt-in backend webhook endpoint (2026-12-03)
+
+- `relay/telegram-bot.js` now exposes `POST /telegram/webhook` only when `TELEGRAM_WEBHOOK_MODE=true`.
+- Requests must carry `X-AUTOFLIP-Worker-Secret`, compared in constant time against `BACKEND_WEBHOOK_SECRET`; request bodies are limited to 96 KiB and Telegram `update_id` / chat context are validated.
+- The endpoint passes updates through the existing per-chat queue and returns HTTP 200 only after the handler resolves. In webhook mode, handler errors propagate and return HTTP 503 so Cloudflare Queue can retry; polling offsets are not advanced.
+- Webhook mode is fail-closed and does not start long polling. It also requires update journaling, bot key, backend secret, and bot token. No environment variables or provider settings have been changed.
+- This is an opt-in endpoint scaffold, not permission to enable it. Full rollout remains blocked by incomplete update journaling and Outbox coverage: `/start` still sends directly, marketplace listing creation from price text spans separate transactions, and service-owned battle/duel mutations are not yet integrated with the common update journal/Outbox.
+- Telegram callback queries are acknowledged before game processing to clear the client spinner. This acknowledgement is not a game-state commit; the queue's HTTP response still waits for processing.
