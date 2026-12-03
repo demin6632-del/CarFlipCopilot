@@ -1627,6 +1627,7 @@ async function handleText(chat,text,firstName,sendFn,updateContext) {
         }
       } catch (error) {
         console.log("PLAYER MARKETPLACE CREATE ERROR:", error?.stack || error?.message || error);
+        if (updateContext) throw error;
         const message = error?.code === "REGISTRY_NOT_READY" || error?.code === "REGISTRY_OWNERSHIP_MISMATCH"
           ? "Не удалось подтвердить глобальный номер и владельца автомобиля. Объявление не создано."
           : error?.code === "VEHICLE_NOT_OWNED" ? "Автомобиль больше не находится в твоём гараже."
