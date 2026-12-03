@@ -121,7 +121,44 @@ test("marketplace selection commits its player prompt to the outbox with game st
       negotiationResult.rows[0].payload.extra?.reply_markup?.inline_keyboard?.[0]?.[0]?.callback_data,
       "ag:buy:" + negotiationCar.id
     );
+
+    const listingState = await game.load(chatId, "Outbox Integration");
+    listingState.pendingMarketplaceListing = { vehicleId: String(car.id), model: car.model };
+    await game.save(chatId, listingState);
+
+    await game.handleText(
+      chatId,
+      "850000",
+      "Outbox Integration",
+      async (...args) => { sent.push(args); },
+      { botKey, updateId: updateId + 3, updateKind: "message" }
+    );
+
+    const listedState = await game.load(chatId, "Outbox Integration");
+    assert.equal(listedState.pendingMarketplaceListing, null);
+    assert.ok(listedState.garage.find(item => String(item.id) === String(car.id))?.marketplaceListingId);
+
+    const listingRows = await pool.query(
+      "SELECT id,asking_price,status FROM autonomous_marketplace_listings WHERE seller_chat_id=$1 AND vehicle_uid=$2::uuid",
+      [String(chatId), String(car.vehicleUid)]
+    );
+    assert.equal(listingRows.rowCount, 1, "listing row must commit with player state");
+    assert.equal(Number(listingRows.rows[0].asking_price), 850000);
+    assert.equal(listingRows.rows[0].status, "active");
+
+    const listingReply = await pool.query(
+      "SELECT chat_id,payload,status FROM telegram_outbox WHERE bot_key=$1 AND update_id=$2",
+      [botKey, String(updateId + 3)]
+    );
+    assert.equal(listingReply.rowCount, 1, "listing confirmation must be queued with the listing transaction");
+    assert.equal(listingReply.rows[0].chat_id, String(chatId));
+    assert.equal(listingReply.rows[0].status, "pending");
+    assert.match(listingReply.rows[0].payload.text, /АВТОМОБИЛЬ ВЫСТАВЛЕН/);
+    assert.match(listingReply.rows[0].payload.text, /850\s?000/);
+    assert.equal(sent.length, 0, "queued listing confirmation must not also be sent directly");
   } finally {
+    await pool.query("DELETE FROM autonomous_marketplace_listings WHERE seller_chat_id=$1", [String(chatId)]).catch(() => {});
+    await pool.query("DELETE FROM autonomous_game_state WHERE chat_id=$1", [String(chatId)]).catch(() => {});
     await pool.query("DELETE FROM telegram_outbox WHERE bot_key=$1", [botKey]).catch(() => {});
     await pool.query("DELETE FROM telegram_update_journal WHERE bot_key=$1", [botKey]).catch(() => {});
     await pool.end();
