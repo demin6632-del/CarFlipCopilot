@@ -42,7 +42,7 @@ A second pass over `relay/autonomous-game.js` confirms that the current state tr
 ### Concrete paths found
 
 - `withState(chat, firstName, mutate, callbackId)` locks one player's state row and commits the state, economy ledger, and vehicle plate registry together. Its optional deduplication key is a Telegram **callback query ID**, not the enclosing Telegram `update_id`.
-- `handleText()` has a marketplace listing path that calls `createMarketplaceListing()` first, then separately calls `withState()` to clear `pendingMarketplaceListing`, and only then sends the confirmation. A crash between those operations can leave the listing created while the player's state still looks pending. A retried text update may attempt the listing again.
+- This original split has since been refactored: the text-based listing path now inserts the listing, marks the vehicle as listed, clears the pending selection, journals the Telegram update, and queues the confirmation inside one `withState()` transaction when webhook journaling and Outbox are enabled.
 - Container battle operations (`createContainerBattle`, `joinContainerBattle`, `finishContainerBattle`) perform their own PostgreSQL transactions and mutate one or more player states plus battle rows. They do not receive a Telegram `update_id` as a transaction key.
 - Street-duel operations (`createStreetDuel`, `cancelStreetDuel`, `joinStreetDuel`) also own transactions and mutate player state plus duel rows. Their current function signatures do not provide a common Telegram update journal.
 - Several read/display callbacks call screen functions and send Telegram messages without going through `withState()`; these still need a clear success/error contract, even when they do not mutate money.
@@ -51,7 +51,7 @@ A second pass over `relay/autonomous-game.js` confirms that the current state tr
 
 1. Introduce a command execution context carrying `update_id`, chat/user identity, and a transaction/outbox handle. Do not silently infer this identity from callback IDs.
 2. Refactor each state-changing service function to accept that context and insert/check the update journal row **inside the same SQL transaction** as its mutation. Cover marketplace, container battles, street duels, and regular `withState()` mutations.
-3. Resolve the marketplace text-flow split by moving listing creation and pending-state clearing into one transaction, or make the listing operation independently idempotent with a durable request key and a recoverable state transition.
+3. Verify the new transactional marketplace text-flow integration test and continue migrating other service-owned state mutations.
 4. Write outgoing messages to a transactional outbox alongside the command result. A separate sender drains the outbox and records delivery attempts. Document that Telegram sends cannot be made strictly exactly-once if Telegram does not accept an idempotency key.
 5. Refactor update dispatch so handler errors propagate. Do not send a success acknowledgement to Cloudflare Queue until the database transaction has committed and required outbox records exist.
 6. Add integration tests against the isolated test database for duplicate `update_id`, duplicate callback ID, concurrent deliveries, process crash around commit, and replay after a partial external side effect.
@@ -67,7 +67,7 @@ The webhook backend remains **not implemented and not deployable** until the abo
 - `withState()` accepts an optional `updateContext` and claims `(bot_key, update_id)` using the same PostgreSQL client/transaction that locks and persists the player's state, economy ledger, and vehicle plate registry.
 - `handleCallback()` accepts an optional seventh `updateContext` argument and passes it through the two pending-marketplace state callbacks and the main stateful callback transaction.
 - This is a partial integration only. The caller must supply a trusted `{ botKey, updateId, updateKind }` context. The current Telegram dispatcher does not yet supply it.
-- Marketplace cancellation, marketplace listing creation from text, container battles, street duels, and other service-owned transactions still bypass this `withState()` boundary.
+- Container battles, street duels, and other service-owned transactions still bypass this `withState()` boundary. Marketplace listing creation from text has since been moved into the shared transaction.
 - Callback response messages are still sent after the game transaction, not through the outbox. A process crash after commit but before send can leave the player without a response; retrying the same update is then deduplicated and will not automatically recreate that response.
 - Do not enable webhook mode based on this partial coverage. Next work must wire the update context from the Telegram dispatcher and route all remaining state-changing paths plus outbound messages through transaction-aware services/outbox.
 
@@ -76,7 +76,7 @@ The webhook backend remains **not implemented and not deployable** until the abo
 
 - `telegram-bot.js` can now optionally construct `{ botKey, updateId, updateKind }` from the incoming Telegram update and pass it to both callback and text game handlers. The text purchase-negotiation path now forwards that context into its `withState()` transaction.
 - This is strictly opt-in: set `TELEGRAM_UPDATE_JOURNAL_ENABLED=true` and provide `TELEGRAM_BOT_KEY` only in the isolated test environment. The default remains disabled; no environment variables were changed by this code edit.
-- The context is consumed by callback paths that enter `withState()` and by the text-based purchase-negotiation state update. Ordinary text commands are not journaled unless they reach that specific transaction. Marketplace listing creation from text remains deliberately unjournaled because its listing write and player-state cleanup are separate transactions; other message-driven state changes still need migration.
+- The context is consumed by callback paths that enter `withState()`, text purchase negotiation, and the text-based marketplace listing creation path. Other message-driven state changes still need migration.
 - This wiring does not add transactional Outbox delivery. The callback query is acknowledged to Telegram before game processing, and the game reply is still sent after commit. A crash in that gap can leave no user-visible response.
 - Do not enable this flag or webhook for any bot until all state-changing routes and outbound messages are made retry-safe and the isolated integration tests pass.
 
@@ -104,7 +104,7 @@ The webhook backend remains **not implemented and not deployable** until the abo
 - The low-risk player-marketplace vehicle-selection callback now has an optional outbox producer in `withState()`.
 - When a trusted update context is present and `TELEGRAM_OUTBOX_WORKER_ENABLED=true`, the prompt asking the player to enter a listing price is inserted into `telegram_outbox` using the same PostgreSQL transaction that saves `pendingMarketplaceListing` and claims the Telegram update.
 - When the outbox sender is disabled, or the handler is running without a trusted update context, the existing direct Telegram send remains the fallback.
-- This is deliberately one callback path, not full coverage. Duplicate-update fallback notices, marketplace cancellation, listing creation from text, other game callbacks, and service-owned battle/duel transactions are not yet migrated.
+- This was the first producer. Marketplace cancellation, purchase negotiation, and text-based listing creation have since been migrated too; other game callbacks and service-owned battle/duel transactions remain outstanding.
 - The outbox payload is a text-only `sendMessage` with an inline keyboard; no media is involved.
 - This producer has not been enabled in any deployed environment. The Worker and webhook remain disabled.
 
@@ -114,7 +114,7 @@ The webhook backend remains **not implemented and not deployable** until the abo
 - The response text distinguishes an actual pending selection from an already-empty selection.
 - The existing direct-send path remains the fallback when the Outbox is disabled or no trusted update context is supplied.
 - The marketplace Outbox integration test now checks both selection and cancellation: persisted game state, pending outbox rows, expected inline keyboards, and absence of duplicate direct sends.
-- Marketplace listing creation from a price text message remains non-atomic across marketplace service and player-state transactions; it is still a webhook rollout blocker.
+- Marketplace listing creation from a price text message has since been made atomic with player-state cleanup and Outbox confirmation in the same transaction.
 
 ## Purchase-negotiation response producer (2026-12-03)
 
@@ -122,7 +122,7 @@ The webhook backend remains **not implemented and not deployable** until the abo
 - The queued response includes the same counter-offer / accepted / rejected text and inline keyboard as the existing direct-send path.
 - If the Outbox feature flag or trusted update context is absent, the old direct-send behavior remains active.
 - Integration coverage now exercises a counter-offer and asserts that state plus the player response are committed together, with no direct duplicate send.
-- This only covers the purchase-negotiation reply path. Other plain-text routes and marketplace listing creation still need transactional integration before webhook rollout.
+- Other plain-text routes and service-owned game actions still need transactional integration before webhook rollout.
 
 ## Opt-in backend webhook endpoint (2026-12-03)
 
@@ -130,5 +130,12 @@ The webhook backend remains **not implemented and not deployable** until the abo
 - Requests must carry `X-AUTOFLIP-Worker-Secret`, compared in constant time against `BACKEND_WEBHOOK_SECRET`; request bodies are limited to 96 KiB and Telegram `update_id` / chat context are validated.
 - The endpoint passes updates through the existing per-chat queue and returns HTTP 200 only after the handler resolves. In webhook mode, handler errors propagate and return HTTP 503 so Cloudflare Queue can retry; polling offsets are not advanced.
 - Webhook mode is fail-closed and does not start long polling. It also requires update journaling, bot key, backend secret, and bot token. No environment variables or provider settings have been changed.
-- This is an opt-in endpoint scaffold, not permission to enable it. Full rollout remains blocked by incomplete update journaling and Outbox coverage: `/start` still sends directly, marketplace listing creation from price text spans separate transactions, and service-owned battle/duel mutations are not yet integrated with the common update journal/Outbox.
+- This is an opt-in endpoint scaffold, not permission to enable it. Full rollout remains blocked by incomplete update journaling and Outbox coverage: `/start` still sends directly, duplicate/error notices and other plain-text routes are not all queued, and service-owned battle/duel mutations are not yet integrated with the common update journal/Outbox.
 - Telegram callback queries are acknowledged before game processing to clear the client spinner. This acknowledgement is not a game-state commit; the queue's HTTP response still waits for processing.
+
+## Atomic marketplace listing creation from text (2026-12-03)
+
+- Added `createMarketplaceListingInTransaction(client, state, input)`, a service primitive that performs registry ownership checks and inserts the listing without opening, committing, or releasing a transaction.
+- `withState()` now passes its locked PostgreSQL client to async mutation callbacks. The price-text handler uses the shared client to create the listing, set `marketplaceListingId`, clear `pendingMarketplaceListing`, journal the update, and enqueue the confirmation before the single commit.
+- Known business-rule failures are converted into transactional player replies; unexpected database failures still roll back and propagate so a webhook queue can retry.
+- The previous non-atomic listing-creation blocker is resolved for this path, subject to the new PostgreSQL integration test passing. The original standalone marketplace service API remains available for existing callers.
