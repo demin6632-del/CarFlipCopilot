@@ -5,12 +5,13 @@ const sharp = require("sharp");
 const { acquireTelegramPollLock, releaseTelegramPollLock } = require("./telegram-poll-lock");
 const autonomousGame = require("./autonomous-game");
 const { handleTelegramLinkCommand } = require("./telegram-link-command");
+const { startTelegramOutboxWorker } = require("./telegram-outbox-worker");
 
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || "";
 const API = "https://api.telegram.org/bot" + BOT_TOKEN;
 const HEALTH_PORT = Number(process.env.PORT || 10000);
 const keepAliveAgent = new https.Agent({keepAlive:true,maxSockets:32,maxFreeSockets:8,timeout:60000,freeSocketTimeout:15000});
-let offset=0,polling=false;
+let offset=0,polling=false,stopOutboxWorker=null;
 let pollStatePoolPromise=null;
 const updateQueues=new Map();
 const failedUpdateAttempts=new Map();
@@ -327,6 +328,7 @@ async function loop(){
 }
 async function gracefulShutdown(signal){
   console.log("RENDER SHUTDOWN:",signal);polling=false;
+  if(stopOutboxWorker){try{stopOutboxWorker();}catch(e){}stopOutboxWorker=null;}
   try{healthServer.close();}catch(e){}
   try{await releaseTelegramPollLock();}catch(e){}
   process.exit(0);
@@ -334,5 +336,26 @@ async function gracefulShutdown(signal){
 process.once("SIGTERM",()=>gracefulShutdown("SIGTERM"));
 process.once("SIGINT",()=>gracefulShutdown("SIGINT"));
 console.log("CarFlipCopilot mode: AUTONOMOUS GAME ONLY");
-autonomousGame.init().then(ok=>console.log("Autonomous game DB:",ok?"ready":"DATABASE_URL missing")).catch(e=>console.log("Autonomous game DB init:",e.message));
+autonomousGame.init().then(async ok=>{
+  console.log("Autonomous game DB:",ok?"ready":"DATABASE_URL missing");
+  if(process.env.TELEGRAM_OUTBOX_WORKER_ENABLED==="true"){
+    if(process.env.TELEGRAM_UPDATE_JOURNAL_ENABLED!=="true"||!process.env.TELEGRAM_BOT_KEY||!BOT_TOKEN){
+      console.error("Telegram Outbox worker NOT started: enable update journal and configure bot credentials first.");
+      return;
+    }
+    const poolPromise=pollStateDb();
+    if(!poolPromise){console.error("Telegram Outbox worker NOT started: DATABASE_URL missing.");return;}
+    const pool=await poolPromise;
+    stopOutboxWorker=startTelegramOutboxWorker({
+      pool,
+      botKey:process.env.TELEGRAM_BOT_KEY,
+      sendTelegram:send,
+      intervalMs:Number(process.env.TELEGRAM_OUTBOX_POLL_MS||3000),
+      limit:10,
+      leaseSeconds:120,
+      onError:(error,row)=>console.error("TELEGRAM OUTBOX DELIVERY ERROR:",row?.id||"worker",error?.message||error)
+    });
+    console.log("Telegram Outbox sender started (opt-in; leased at-least-once delivery).");
+  }
+}).catch(e=>console.log("Autonomous game DB init:",e.message));
 loop();
