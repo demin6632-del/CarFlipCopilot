@@ -90,7 +90,7 @@ async function createMarketplaceListing(pool, input) {
     // Preserve the public API's authorization response before requiring a seller profile.
     const preview = await client.query(
       "SELECT seller_chat_id FROM autonomous_marketplace_listings WHERE id=$1::uuid",
-      [String(input?.listingId ?? "")]
+      [listingId]
     );
     if (!preview.rowCount) throw marketplaceError("LISTING_NOT_FOUND", "Listing was not found");
     if (String(preview.rows[0].seller_chat_id) !== sellerChatId) {
@@ -160,7 +160,9 @@ async function cancelMarketplaceListingInTransaction(client, state, input) {
 
 async function cancelMarketplaceListing(pool, input) {
   const sellerChatId = String(input?.sellerChatId ?? "");
+  const listingId = String(input?.listingId ?? "");
   if (!sellerChatId.trim()) throw marketplaceError("INVALID_SELLER", "Seller account is required");
+  if (!UUID_RE.test(listingId)) throw marketplaceError("INVALID_LISTING_ID", "Listing ID is invalid");
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
