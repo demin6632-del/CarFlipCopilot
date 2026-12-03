@@ -2,7 +2,7 @@ const { Pool } = require("pg");
 const { randomUUID } = require("node:crypto");
 const sandbox = require("./car-sandbox");
 const { syncVehiclePlateRegistry } = require("./vehicle-plate-registry");
-const { ensureTelegramDeliverySchema, claimUpdateInTransaction } = require("./telegram-update-store");
+const { ensureTelegramDeliverySchema, claimUpdateInTransaction, enqueueTelegramMessageInTransaction } = require("./telegram-update-store");
 const { listActiveMarketplaceListings, getActiveMarketplaceListing, listMarketplaceListingsForSeller, createMarketplaceListing, cancelMarketplaceListing } = require("./player-marketplace-listings");
 
 const VERSION = 2;
@@ -505,7 +505,7 @@ async function save(chat,state) {
     throw e;
   } finally { client.release(); }
 }
-async function withState(chat, firstName, mutate, callbackId, updateContext) {
+async function withState(chat, firstName, mutate, callbackId, updateContext, outboxFactory) {
   const p=db(); if(!p) throw new Error("DATABASE_URL не настроен");
   const pool=await p;
   const client=await pool.connect();
@@ -545,8 +545,24 @@ async function withState(chat, firstName, mutate, callbackId, updateContext) {
     await persistEconomyLedger(client,chat,state);
     await syncVehiclePlateRegistry(client,String(chat),state,createUniqueVehiclePlate);
     await client.query("UPDATE autonomous_game_state SET version=$2,state=$3::jsonb,updated_at=now() WHERE chat_id=$1",[String(chat),VERSION,JSON.stringify(state)]);
+    let outboxQueued = false;
+    if (updateContext && process.env.TELEGRAM_OUTBOX_WORKER_ENABLED === "true" && typeof outboxFactory === "function") {
+      const messages = await outboxFactory({ state, result });
+      if (messages != null && !Array.isArray(messages)) throw new TypeError("outboxFactory must return an array");
+      for (let i = 0; i < (messages || []).length; i++) {
+        const message = messages[i];
+        await enqueueTelegramMessageInTransaction(client, {
+          botKey: updateContext.botKey,
+          updateId: updateContext.updateId,
+          messageKey: message.messageKey || `result-${i}`,
+          chatId: message.chatId == null ? chat : message.chatId,
+          payload: message.payload
+        });
+        outboxQueued = true;
+      }
+    }
     await client.query("COMMIT");
-    return {state,result};
+    return {state,result,outboxQueued};
   } catch(e) {
     await client.query("ROLLBACK").catch(()=>{});
     throw e;
@@ -1773,7 +1789,13 @@ async function handleCallback(chat,data,firstName,sendFn,answerFn,callbackId,upd
       if (car.marketplaceListingId) return { ok: false, reason: "listed" };
       state.pendingMarketplaceListing = { vehicleId: String(car.id), model: String(car.model || "Автомобиль") };
       return { ok: true, model: String(car.model || "Автомобиль") };
-    }, callbackId, updateContext);
+    }, callbackId, updateContext, ({ result }) => result?.ok ? [{
+      messageKey: "marketplace-price-prompt",
+      payload: {
+        text: "💰 УКАЖИ ЦЕНУ\\n\\nАвтомобиль: " + result.model + "\\nСрок размещения: 7 дней.\\n\\nОтправь одним сообщением цену в рублях, только цифры. Например: 850000.\\nДеньги сейчас не списываются.",
+        extra: { reply_markup: { inline_keyboard: [[{ text: "❌ Отмена", callback_data: "ag:pmarket_cancel_pending" }]] } }
+      }
+    }] : []);
     if (selected.result?.duplicate) {
       await sendFn(chat, "↩️ Этот выбор уже обработан. Открой выставление автомобиля ещё раз.", { reply_markup: { inline_keyboard: [[{ text: "🚘 Выставить автомобиль", callback_data: "ag:pmarket_sell" }]] } });
       return true;
@@ -1782,7 +1804,9 @@ async function handleCallback(chat,data,firstName,sendFn,answerFn,callbackId,upd
       await sendFn(chat, selected.result?.reason === "listed" ? "🔒 Эта машина уже выставлена на общий рынок." : "⚠️ Автомобиль не найден в твоём гараже.", { reply_markup: { inline_keyboard: [[{ text: "🚘 Мои автомобили", callback_data: "ag:pmarket_sell" }]] } });
       return true;
     }
-    await sendFn(chat, "💰 УКАЖИ ЦЕНУ\\n\\nАвтомобиль: " + selected.result.model + "\\nСрок размещения: 7 дней.\\n\\nОтправь одним сообщением цену в рублях, только цифры. Например: 850000.\\nДеньги сейчас не списываются.", { reply_markup: { inline_keyboard: [[{ text: "❌ Отмена", callback_data: "ag:pmarket_cancel_pending" }]] } });
+    if (!selected.outboxQueued) {
+      await sendFn(chat, "💰 УКАЖИ ЦЕНУ\\n\\nАвтомобиль: " + selected.result.model + "\\nСрок размещения: 7 дней.\\n\\nОтправь одним сообщением цену в рублях, только цифры. Например: 850000.\\nДеньги сейчас не списываются.", { reply_markup: { inline_keyboard: [[{ text: "❌ Отмена", callback_data: "ag:pmarket_cancel_pending" }]] } });
+    }
     return true;
   }
   if(action==="pmarket_cancel_pending") {
