@@ -156,6 +156,31 @@ test("marketplace selection commits its player prompt to the outbox with game st
     assert.match(listingReply.rows[0].payload.text, /АВТОМОБИЛЬ ВЫСТАВЛЕН/);
     assert.match(listingReply.rows[0].payload.text, /850\s?000/);
     assert.equal(sent.length, 0, "queued listing confirmation must not also be sent directly");
+
+    const screenState = await game.load(chatId, "Outbox Integration");
+    screenState.pendingPurchase = null;
+    await game.save(chatId, screenState);
+
+    await game.handleCallback(
+      chatId,
+      "ag:finance",
+      "Outbox Integration",
+      async (...args) => { sent.push(args); },
+      async () => {},
+      "callback-" + randomUUID(),
+      { botKey, updateId: updateId + 4, updateKind: "callback_query" }
+    );
+
+    const financeReply = await pool.query(
+      "SELECT chat_id,payload,status FROM telegram_outbox WHERE bot_key=$1 AND update_id=$2",
+      [botKey, String(updateId + 4)]
+    );
+    assert.equal(financeReply.rowCount, 1, "text-only game screen must be queued in the state transaction");
+    assert.equal(financeReply.rows[0].chat_id, String(chatId));
+    assert.equal(financeReply.rows[0].status, "pending");
+    assert.match(financeReply.rows[0].payload.text, /БАНК/);
+    assert.ok(financeReply.rows[0].payload.extra?.reply_markup?.inline_keyboard?.length);
+    assert.equal(sent.length, 0, "queued game screen must not also be sent directly");
   } finally {
     await pool.query("DELETE FROM autonomous_marketplace_listings WHERE seller_chat_id=$1", [String(chatId)]).catch(() => {});
     await pool.query("DELETE FROM autonomous_game_state WHERE chat_id=$1", [String(chatId)]).catch(() => {});
