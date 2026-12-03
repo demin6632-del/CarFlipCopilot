@@ -1608,11 +1608,31 @@ async function handleText(chat,text,firstName,sendFn,updateContext) {
           const r=negotiatePurchase(s,pending.carId,offer);
           if(r.ok)s.pendingPurchase={...s.pendingPurchase,...r,offer,awaitingOffer:false};
           return r;
-        }, undefined, updateContext);
+        }, undefined, updateContext, ({ state, result }) => {
+          const car = state?.market?.find(x => x.id === pending.carId);
+          let reply;
+          if (!car) {
+            reply = { text: "⚠️ Лот уже недоступен. Вернись на рынок.", extra: { reply_markup: { inline_keyboard: [[{ text: "🛒 Рынок", callback_data: "ag:market" }]] } } };
+          } else if (!Number.isFinite(Number(result?.offer)) || Number(result.offer) !== offer) {
+            reply = { text: "⚠️ Цена предложения не была сохранена. Повтори торг ещё раз.", extra: { reply_markup: { inline_keyboard: [[{ text: "💬 Торговаться снова", callback_data: "ag:offer:" + car.id }], [{ text: "⬅️ Осмотр", callback_data: "ag:inspect:" + car.id }]] } } };
+          } else if (result.reason === "invalid_offer" || result.reason === "too_high") {
+            reply = { text: "⚠️ Некорректная цена.\\n\\nВведи любую целую сумму больше 0 и не выше цены продавца: " + fmt(car.buyPrice), extra: { reply_markup: { inline_keyboard: [[{ text: "⬅️ Осмотр", callback_data: "ag:inspect:" + car.id }]] } } };
+          } else if (result.result === "rejected") {
+            reply = { text: "❌ ПРОДАВЕЦ ОТКАЗАЛСЯ\\n\\nТвоё предложение: " + fmt(result.offer) + "\\nЦена остаётся " + fmt(car.buyPrice) + ".", extra: { reply_markup: { inline_keyboard: [[{ text: "💬 Попробовать снова", callback_data: "ag:offer:" + car.id }], [{ text: "⬅️ Осмотр", callback_data: "ag:inspect:" + car.id }]] } } };
+          } else {
+            const temp = { pendingPurchase: result };
+            const keyboard = result.result === "counter"
+              ? [[{ text: "🤝 Принять " + fmt(result.counter), callback_data: "ag:buy:" + car.id }], [{ text: "💬 Торговаться снова", callback_data: "ag:offer:" + car.id }], [{ text: "⬅️ Осмотр", callback_data: "ag:inspect:" + car.id }]]
+              : [[{ text: "💳 Купить за " + fmt(result.finalPrice), callback_data: "ag:buy:" + car.id }], [{ text: "💬 Торговаться снова", callback_data: "ag:offer:" + car.id }], [{ text: "⬅️ Осмотр", callback_data: "ag:inspect:" + car.id }]];
+            reply = { text: purchaseOfferText(temp, car), extra: { reply_markup: { inline_keyboard: keyboard } } };
+          }
+          return [{ messageKey: "purchase-negotiation-response", payload: reply }];
+        });
         if(!run || !run.result || run.result.duplicate){
           await sendFn(chat,"⚠️ Торг уже обрабатывается или устарел. Открой «Осмотр» и попробуй ещё раз.",{reply_markup:{inline_keyboard:[[{text:"⬅️ Осмотр",callback_data:"ag:inspect:"+pending.carId}]]}});
           return true;
         }
+        if (run.outboxQueued) return true;
         const result=run.result;
         const liveState=run.state;
         const car=liveState?.market?.find(x=>x.id===pending.carId);
