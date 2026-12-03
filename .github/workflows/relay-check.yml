@@ -156,7 +156,7 @@ jobs:
           if (!game.includes('action==="pmarket"')) throw new Error('player marketplace browse callback missing');
           if (!bot.includes('"🌐 Общий рынок":"pmarket"')) throw new Error('player marketplace reply-keyboard route missing');
           if (!game.includes('function withState')) throw new Error('transactional state guard missing');
-          if (!game.includes('async function withState(chat, firstName, mutate, callbackId, updateContext)')) throw new Error('callback idempotency guard missing');
+          if (!game.includes('async function withState(chat, firstName, mutate, callbackId, updateContext, outboxFactory)')) throw new Error('callback idempotency guard missing');
           if (!game.includes('if(callbackId && state.processedCallbacks.includes(String(callbackId)))')) throw new Error('duplicate callback check is not transactional');
           if (!game.includes('SELECT state FROM autonomous_game_state WHERE chat_id=$1 FOR UPDATE')) throw new Error('row lock missing');
           console.log('Autonomous game routing and transactional flow guard: OK');
