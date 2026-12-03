@@ -152,4 +152,4 @@ The webhook backend remains **not implemented and not deployable** until the abo
 - Added `cancelMarketplaceListingInTransaction(client, state, input)` so the listing row can be locked and cancelled using the same client and player state already locked by `withState()`.
 - The `ag:pmarket_cancel:<listingId>` callback now changes listing status, unlocks the vehicle in the garage state, claims the Telegram update, and queues the confirmation in one transaction.
 - The original standalone `cancelMarketplaceListing(pool, input)` API remains available for non-Telegram callers.
-- A PostgreSQL integration test now verifies the listing becomes cancelled, the vehicle lock is removed, and the Outbox confirmation is pending with no direct duplicate send.
+- A PostgreSQL integration test now verifies the listing becomes cancelled, the vehicle lock is removed, and the Outbox confirmation is pending with no direct duplicate send. The full Relay Telegram Bot Check run 1005 passed, including the standalone service authorization contract and the new transactional game/Outbox integration scenario.
