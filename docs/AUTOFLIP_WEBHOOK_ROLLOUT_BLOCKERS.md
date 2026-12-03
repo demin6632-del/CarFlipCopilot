@@ -115,3 +115,11 @@ The webhook backend remains **not implemented and not deployable** until the abo
 - The existing direct-send path remains the fallback when the Outbox is disabled or no trusted update context is supplied.
 - The marketplace Outbox integration test now checks both selection and cancellation: persisted game state, pending outbox rows, expected inline keyboards, and absence of duplicate direct sends.
 - Marketplace listing creation from a price text message remains non-atomic across marketplace service and player-state transactions; it is still a webhook rollout blocker.
+
+## Purchase-negotiation response producer (2026-12-03)
+
+- Player text offers submitted during an active purchase negotiation now build their reply from the state/result inside the `withState()` transaction and enqueue it under the stable message key `purchase-negotiation-response`.
+- The queued response includes the same counter-offer / accepted / rejected text and inline keyboard as the existing direct-send path.
+- If the Outbox feature flag or trusted update context is absent, the old direct-send behavior remains active.
+- Integration coverage now exercises a counter-offer and asserts that state plus the player response are committed together, with no direct duplicate send.
+- This only covers the purchase-negotiation reply path. Other plain-text routes and marketplace listing creation still need transactional integration before webhook rollout.
