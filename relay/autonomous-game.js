@@ -3,7 +3,7 @@ const { randomUUID } = require("node:crypto");
 const sandbox = require("./car-sandbox");
 const { syncVehiclePlateRegistry } = require("./vehicle-plate-registry");
 const { ensureTelegramDeliverySchema, claimUpdateInTransaction, enqueueTelegramMessageInTransaction } = require("./telegram-update-store");
-const { listActiveMarketplaceListings, getActiveMarketplaceListing, listMarketplaceListingsForSeller, createMarketplaceListing, cancelMarketplaceListing } = require("./player-marketplace-listings");
+const { listActiveMarketplaceListings, getActiveMarketplaceListing, listMarketplaceListingsForSeller, createMarketplaceListing, createMarketplaceListingInTransaction, cancelMarketplaceListing } = require("./player-marketplace-listings");
 
 const VERSION = 2;
 const START_BALANCE = 3000000;
@@ -541,7 +541,7 @@ async function withState(chat, firstName, mutate, callbackId, updateContext, out
       await client.query("ROLLBACK");
       return {state,result:{duplicate:true}};
     }
-    const result=await mutate(state);
+    const result=await mutate(state, client);
     await persistEconomyLedger(client,chat,state);
     await syncVehiclePlateRegistry(client,String(chat),state,createUniqueVehiclePlate);
     await client.query("UPDATE autonomous_game_state SET version=$2,state=$3::jsonb,updated_at=now() WHERE chat_id=$1",[String(chat),VERSION,JSON.stringify(state)]);
@@ -1562,33 +1562,76 @@ async function handleText(chat,text,firstName,sendFn,updateContext) {
         return true;
       }
       try {
-        const p = db();
-        if (!p) throw new Error("DATABASE_UNAVAILABLE");
-        const result = await createMarketplaceListing(await p, {
-          sellerChatId: String(chat), vehicleId: String(pendingListing.vehicleId),
-          askingPrice, expiresInHours: 168
+        const run = await withState(chat, firstName, async (state, client) => {
+          if (String(state.pendingMarketplaceListing?.vehicleId || "") !== String(pendingListing.vehicleId)) {
+            return { ok: false, reason: "stale" };
+          }
+          try {
+            const created = await createMarketplaceListingInTransaction(client, state, {
+              sellerChatId: String(chat),
+              vehicleId: String(pendingListing.vehicleId),
+              askingPrice,
+              expiresInHours: 168
+            });
+            state.pendingMarketplaceListing = null;
+            return { ok: true, listing: created.listing, model: pendingListing.model };
+          } catch (error) {
+            if (error?.code === "ALREADY_LISTED") {
+              state.pendingMarketplaceListing = null;
+              return { ok: false, reason: "already_listed" };
+            }
+            if (["REGISTRY_NOT_READY", "REGISTRY_OWNERSHIP_MISMATCH", "VEHICLE_NOT_OWNED"].includes(error?.code)) {
+              return { ok: false, reason: error.code };
+            }
+            throw error;
+          }
+        }, undefined, updateContext, ({ result }) => {
+          let text;
+          let extra;
+          if (result?.ok) {
+            text = "✅ АВТОМОБИЛЬ ВЫСТАВЛЕН НА ОБЩИЙ РЫНОК\\n\\n🚘 " + result.model +
+              "\\n💰 Цена: " + fmt(result.listing.asking_price) +
+              "\\n⌛ Срок: 7 дней\\n\\nДеньги не списаны. Автомобиль заблокирован от продажи и изменений до снятия объявления.";
+            extra = { reply_markup: { inline_keyboard: [[{ text: "📋 Мои объявления", callback_data: "ag:pmarket_mine" }], [{ text: "🌐 Общий рынок", callback_data: "ag:pmarket:0" }]] } };
+          } else if (result?.reason === "already_listed") {
+            text = "⚠️ Этот автомобиль уже выставлен. Открой раздел «Мои объявления».";
+            extra = { reply_markup: { inline_keyboard: [[{ text: "📋 Мои объявления", callback_data: "ag:pmarket_mine" }]] } };
+          } else {
+            const message = result?.reason === "REGISTRY_NOT_READY" || result?.reason === "REGISTRY_OWNERSHIP_MISMATCH"
+              ? "Не удалось подтвердить глобальный номер и владельца автомобиля. Объявление не создано."
+              : result?.reason === "VEHICLE_NOT_OWNED" ? "Автомобиль больше не находится в твоём гараже."
+              : "Состояние выставления изменилось. Открой мои автомобили и попробуй снова.";
+            text = "⚠️ " + message;
+            extra = { reply_markup: { inline_keyboard: [[{ text: "❌ Отмена", callback_data: "ag:pmarket_cancel_pending" }]] } };
+          }
+          return [{ messageKey: "marketplace-listing-result", payload: { text, extra } }];
         });
-        await withState(chat, firstName, state => {
-          if (String(state.pendingMarketplaceListing?.vehicleId || "") === String(pendingListing.vehicleId)) state.pendingMarketplaceListing = null;
-          return { ok: true };
-        });
-        await sendFn(chat, "✅ АВТОМОБИЛЬ ВЫСТАВЛЕН НА ОБЩИЙ РЫНОК\\n\\n🚘 " + pendingListing.model +
-          "\\n💰 Цена: " + fmt(result.listing.asking_price) +
-          "\\n⌛ Срок: 7 дней\\n\\nДеньги не списаны. Автомобиль заблокирован от продажи и изменений до снятия объявления.", {
-          reply_markup: { inline_keyboard: [[{ text: "📋 Мои объявления", callback_data: "ag:pmarket_mine" }], [{ text: "🌐 Общий рынок", callback_data: "ag:pmarket:0" }]] }
-        });
+        if (run.result?.duplicate) {
+          await sendFn(chat, "↩️ Это сообщение уже обработано.", { reply_markup: { inline_keyboard: [[{ text: "📋 Мои объявления", callback_data: "ag:pmarket_mine" }]] } });
+        } else if (!run.outboxQueued) {
+          if (run.result?.ok) {
+            await sendFn(chat, "✅ АВТОМОБИЛЬ ВЫСТАВЛЕН НА ОБЩИЙ РЫНОК\\n\\n🚘 " + pendingListing.model +
+              "\\n💰 Цена: " + fmt(run.result.listing.asking_price) +
+              "\\n⌛ Срок: 7 дней\\n\\nДеньги не списаны. Автомобиль заблокирован от продажи и изменений до снятия объявления.", {
+              reply_markup: { inline_keyboard: [[{ text: "📋 Мои объявления", callback_data: "ag:pmarket_mine" }], [{ text: "🌐 Общий рынок", callback_data: "ag:pmarket:0" }]] }
+            });
+          } else if (run.result?.reason === "already_listed") {
+            await sendFn(chat, "⚠️ Этот автомобиль уже выставлен. Открой раздел «Мои объявления».", { reply_markup: { inline_keyboard: [[{ text: "📋 Мои объявления", callback_data: "ag:pmarket_mine" }]] } });
+          } else {
+            const message = run.result?.reason === "REGISTRY_NOT_READY" || run.result?.reason === "REGISTRY_OWNERSHIP_MISMATCH"
+              ? "Не удалось подтвердить глобальный номер и владельца автомобиля. Объявление не создано."
+              : run.result?.reason === "VEHICLE_NOT_OWNED" ? "Автомобиль больше не находится в твоём гараже."
+              : "Состояние выставления изменилось. Открой мои автомобили и попробуй снова.";
+            await sendFn(chat, "⚠️ " + message, { reply_markup: { inline_keyboard: [[{ text: "❌ Отмена", callback_data: "ag:pmarket_cancel_pending" }]] } });
+          }
+        }
       } catch (error) {
         console.log("PLAYER MARKETPLACE CREATE ERROR:", error?.stack || error?.message || error);
-        if (error?.code === "ALREADY_LISTED") {
-          await withState(chat, firstName, state => { state.pendingMarketplaceListing = null; return { ok: true }; });
-          await sendFn(chat, "⚠️ Этот автомобиль уже выставлен. Открой раздел «Мои объявления».", { reply_markup: { inline_keyboard: [[{ text: "📋 Мои объявления", callback_data: "ag:pmarket_mine" }]] } });
-        } else {
-          const message = error?.code === "REGISTRY_NOT_READY" || error?.code === "REGISTRY_OWNERSHIP_MISMATCH"
-            ? "Не удалось подтвердить глобальный номер и владельца автомобиля. Объявление не создано."
-            : error?.code === "VEHICLE_NOT_OWNED" ? "Автомобиль больше не находится в твоём гараже."
-            : "Не удалось создать объявление. Проверь цену и попробуй ещё раз позже.";
-          await sendFn(chat, "⚠️ " + message, { reply_markup: { inline_keyboard: [[{ text: "❌ Отмена", callback_data: "ag:pmarket_cancel_pending" }]] } });
-        }
+        const message = error?.code === "REGISTRY_NOT_READY" || error?.code === "REGISTRY_OWNERSHIP_MISMATCH"
+          ? "Не удалось подтвердить глобальный номер и владельца автомобиля. Объявление не создано."
+          : error?.code === "VEHICLE_NOT_OWNED" ? "Автомобиль больше не находится в твоём гараже."
+          : "Не удалось создать объявление. Проверь цену и попробуй ещё раз позже.";
+        await sendFn(chat, "⚠️ " + message, { reply_markup: { inline_keyboard: [[{ text: "❌ Отмена", callback_data: "ag:pmarket_cancel_pending" }]] } });
       }
       return true;
     }
