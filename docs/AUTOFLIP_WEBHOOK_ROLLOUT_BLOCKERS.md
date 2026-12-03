@@ -146,3 +146,10 @@ The webhook backend remains **not implemented and not deployable** until the abo
 - The Outbox producer deliberately skips screens where screen() would attach one or more car photos; those retain the existing direct-send behavior because media delivery is not implemented by the current Outbox worker.
 - The duplicate-update path no longer emits a second direct “already processed” message when journaling and Outbox are enabled; it relies on the original transaction's queued response.
 - Integration coverage verifies the bank/finance screen is queued in the same transaction and not sent directly.
+
+## Active marketplace listing cancellation transaction (2026-12-03)
+
+- Added `cancelMarketplaceListingInTransaction(client, state, input)` so the listing row can be locked and cancelled using the same client and player state already locked by `withState()`.
+- The `ag:pmarket_cancel:<listingId>` callback now changes listing status, unlocks the vehicle in the garage state, claims the Telegram update, and queues the confirmation in one transaction.
+- The original standalone `cancelMarketplaceListing(pool, input)` API remains available for non-Telegram callers.
+- A PostgreSQL integration test now verifies the listing becomes cancelled, the vehicle lock is removed, and the Outbox confirmation is pending with no direct duplicate send.
