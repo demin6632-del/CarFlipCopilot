@@ -104,7 +104,7 @@ The webhook backend remains **not implemented and not deployable** until the abo
 - The low-risk player-marketplace vehicle-selection callback now has an optional outbox producer in `withState()`.
 - When a trusted update context is present and `TELEGRAM_OUTBOX_WORKER_ENABLED=true`, the prompt asking the player to enter a listing price is inserted into `telegram_outbox` using the same PostgreSQL transaction that saves `pendingMarketplaceListing` and claims the Telegram update.
 - When the outbox sender is disabled, or the handler is running without a trusted update context, the existing direct Telegram send remains the fallback.
-- This was the first producer. Marketplace cancellation, purchase negotiation, and text-based listing creation have since been migrated too; other game callbacks and service-owned battle/duel transactions remain outstanding.
+- Marketplace cancellation, purchase negotiation, text-based listing creation, and text-only responses from the main withState() callback dispatcher now have Outbox producers. Callback screens that include car photos still use the direct-send fallback because the current sender supports only sendMessage; service-owned battle/duel transactions remain outstanding.
 - The outbox payload is a text-only `sendMessage` with an inline keyboard; no media is involved.
 - This producer has not been enabled in any deployed environment. The Worker and webhook remain disabled.
 
@@ -130,7 +130,7 @@ The webhook backend remains **not implemented and not deployable** until the abo
 - Requests must carry `X-AUTOFLIP-Worker-Secret`, compared in constant time against `BACKEND_WEBHOOK_SECRET`; request bodies are limited to 96 KiB and Telegram `update_id` / chat context are validated.
 - The endpoint passes updates through the existing per-chat queue and returns HTTP 200 only after the handler resolves. In webhook mode, handler errors propagate and return HTTP 503 so Cloudflare Queue can retry; polling offsets are not advanced.
 - Webhook mode is fail-closed and does not start long polling. It also requires update journaling, bot key, backend secret, and bot token. No environment variables or provider settings have been changed.
-- This is an opt-in endpoint scaffold, not permission to enable it. Full rollout remains blocked by incomplete update journaling and Outbox coverage: `/start` still sends directly, duplicate/error notices and other plain-text routes are not all queued, and service-owned battle/duel mutations are not yet integrated with the common update journal/Outbox.
+- This is an opt-in endpoint scaffold, not permission to enable it. Full rollout remains blocked by incomplete update journaling and Outbox coverage: `/start` still sends directly, callbacks requiring car-photo screens still bypass Outbox, duplicate/error notices and other plain-text routes are not all queued, and service-owned battle/duel mutations are not yet integrated with the common update journal/Outbox.
 - Telegram callback queries are acknowledged before game processing to clear the client spinner. This acknowledgement is not a game-state commit; the queue's HTTP response still waits for processing.
 
 ## Atomic marketplace listing creation from text (2026-12-03)
@@ -139,3 +139,10 @@ The webhook backend remains **not implemented and not deployable** until the abo
 - `withState()` now passes its locked PostgreSQL client to async mutation callbacks. The price-text handler uses the shared client to create the listing, set `marketplaceListingId`, clear `pendingMarketplaceListing`, journal the update, and enqueue the confirmation before the single commit.
 - Known business-rule failures are converted into transactional player replies; unexpected database failures still roll back and propagate so a webhook queue can retry.
 - The previous non-atomic listing-creation blocker is resolved for this path, subject to the new PostgreSQL integration test passing. The original standalone marketplace service API remains available for existing callers.
+
+## Text-only shared game callback responses (2026-12-03)
+
+- The main handleCallback() state transaction now builds an Outbox message for screens that can be delivered as plain Telegram sendMessage text plus inline keyboard.
+- The Outbox producer deliberately skips screens where screen() would attach one or more car photos; those retain the existing direct-send behavior because media delivery is not implemented by the current Outbox worker.
+- The duplicate-update path no longer emits a second direct “already processed” message when journaling and Outbox are enabled; it relies on the original transaction's queued response.
+- Integration coverage verifies the bank/finance screen is queued in the same transaction and not sent directly.
