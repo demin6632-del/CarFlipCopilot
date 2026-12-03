@@ -3,7 +3,7 @@ const { randomUUID } = require("node:crypto");
 const sandbox = require("./car-sandbox");
 const { syncVehiclePlateRegistry } = require("./vehicle-plate-registry");
 const { ensureTelegramDeliverySchema, claimUpdateInTransaction, enqueueTelegramMessageInTransaction } = require("./telegram-update-store");
-const { listActiveMarketplaceListings, getActiveMarketplaceListing, listMarketplaceListingsForSeller, createMarketplaceListing, createMarketplaceListingInTransaction, cancelMarketplaceListing } = require("./player-marketplace-listings");
+const { listActiveMarketplaceListings, getActiveMarketplaceListing, listMarketplaceListingsForSeller, createMarketplaceListing, createMarketplaceListingInTransaction, cancelMarketplaceListing, cancelMarketplaceListingInTransaction } = require("./player-marketplace-listings");
 
 const VERSION = 2;
 const START_BALANCE = 3000000;
@@ -1893,16 +1893,43 @@ async function handleCallback(chat,data,firstName,sendFn,answerFn,callbackId,upd
     return true;
   }
   if(action==="pmarket_cancel") {
-    try {
-      const p = db();
-      if (!p) throw new Error("DATABASE_UNAVAILABLE");
-      await cancelMarketplaceListing(await p, { sellerChatId: String(chat), listingId: id });
-      await sendFn(chat, "✅ ОБЪЯВЛЕНИЕ СНЯТО\\n\\nАвтомобиль снова доступен в твоём гараже для других операций.", { reply_markup: { inline_keyboard: [[{ text: "📋 Мои объявления", callback_data: "ag:pmarket_mine" }], [{ text: "🌐 Общий рынок", callback_data: "ag:pmarket:0" }]] } });
-    } catch (error) {
-      const message = error?.code === "NOT_SELLER" ? "Это объявление принадлежит другому игроку." :
-        error?.code === "LISTING_NOT_ACTIVE" ? "Это объявление уже не активно." :
-        error?.code === "LISTING_NOT_FOUND" ? "Объявление не найдено." : "Не удалось снять объявление. Попробуй позже.";
-      await sendFn(chat, "⚠️ " + message, { reply_markup: { inline_keyboard: [[{ text: "📋 Мои объявления", callback_data: "ag:pmarket_mine" }]] } });
+    const run = await withState(chat, firstName, async (state, client) => {
+      try {
+        const cancelled = await cancelMarketplaceListingInTransaction(client, state, {
+          sellerChatId: String(chat),
+          listingId: id
+        });
+        return { ok: true, cancelled };
+      } catch (error) {
+        if (["NOT_SELLER", "LISTING_NOT_ACTIVE", "LISTING_NOT_FOUND", "LISTING_STATE_MISMATCH", "INVALID_LISTING_ID"].includes(error?.code)) {
+          return { ok: false, reason: error.code };
+        }
+        throw error;
+      }
+    }, callbackId, updateContext, ({ result }) => {
+      const success = Boolean(result?.ok);
+      const message = success ? "✅ ОБЪЯВЛЕНИЕ СНЯТО\\n\\nАвтомобиль снова доступен в твоём гараже для других операций." :
+        result?.reason === "NOT_SELLER" ? "⚠️ Это объявление принадлежит другому игроку." :
+        result?.reason === "LISTING_NOT_ACTIVE" ? "⚠️ Это объявление уже не активно." :
+        result?.reason === "LISTING_NOT_FOUND" ? "⚠️ Объявление не найдено." :
+        "⚠️ Не удалось снять объявление. Попробуй позже.";
+      const keyboard = success
+        ? [[{ text: "📋 Мои объявления", callback_data: "ag:pmarket_mine" }], [{ text: "🌐 Общий рынок", callback_data: "ag:pmarket:0" }]]
+        : [[{ text: "📋 Мои объявления", callback_data: "ag:pmarket_mine" }]];
+      return [{ messageKey: "marketplace-listing-cancel-result", payload: { text: message, extra: { reply_markup: { inline_keyboard: keyboard } } } }];
+    });
+    if (run.result?.duplicate && updateContext && process.env.TELEGRAM_OUTBOX_WORKER_ENABLED === "true") return true;
+    if (!run.outboxQueued) {
+      const success = Boolean(run.result?.ok);
+      const message = success ? "✅ ОБЪЯВЛЕНИЕ СНЯТО\\n\\nАвтомобиль снова доступен в твоём гараже для других операций." :
+        run.result?.reason === "NOT_SELLER" ? "⚠️ Это объявление принадлежит другому игроку." :
+        run.result?.reason === "LISTING_NOT_ACTIVE" ? "⚠️ Это объявление уже не активно." :
+        run.result?.reason === "LISTING_NOT_FOUND" ? "⚠️ Объявление не найдено." :
+        "⚠️ Не удалось снять объявление. Попробуй позже.";
+      const keyboard = success
+        ? [[{ text: "📋 Мои объявления", callback_data: "ag:pmarket_mine" }], [{ text: "🌐 Общий рынок", callback_data: "ag:pmarket:0" }]]
+        : [[{ text: "📋 Мои объявления", callback_data: "ag:pmarket_mine" }]];
+      await sendFn(chat, message, { reply_markup: { inline_keyboard: keyboard } });
     }
     return true;
   }
