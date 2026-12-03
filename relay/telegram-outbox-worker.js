@@ -8,7 +8,7 @@ const {
 
 function retryDelaySeconds(attempts) {
   const count = Math.max(1, Number(attempts) || 1);
-  return Math.min(86400, 15 * (2 ** Math.min(count - 1, 12)));
+  return Math.min(86400, 15 * (2 ** Math.min(count - 1, 13)));
 }
 
 function normalizeOutboxPayload(payload) {
