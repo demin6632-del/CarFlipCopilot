@@ -2462,11 +2462,20 @@ async function handleCallback(chat,data,firstName,sendFn,answerFn,callbackId,upd
     }
     if(action==="stats")return {text:statsText(state),markup:menu()};
     return {text:mainText(state),markup:menu()};
-  }, callbackId, updateContext);
+  }, callbackId, updateContext, ({ state, result }) => {
+    const body = String(result?.text || "");
+    if (!body.trim() || carPhotoEntriesFromText(body).length > 0 || carPhotoFromState(state, body)) return [];
+    return [{
+      messageKey: "game-callback-screen",
+      payload: { text: body, extra: { reply_markup: result.markup || menu() } }
+    }];
+  });
   if(run.result?.duplicate) {
+    if (updateContext && process.env.TELEGRAM_OUTBOX_WORKER_ENABLED === "true") return true;
     await screen(sendFn,chat,run.state,"↩️ Это действие уже было обработано.\n\nСостояние игры не изменилось.",menu());
     return true;
   }
+  if (run.outboxQueued) return true;
   await screen(sendFn,chat,run.state,run.result.text,run.result.markup);
   return true;
 }
