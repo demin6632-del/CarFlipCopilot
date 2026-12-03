@@ -1810,8 +1810,22 @@ async function handleCallback(chat,data,firstName,sendFn,answerFn,callbackId,upd
     return true;
   }
   if(action==="pmarket_cancel_pending") {
-    const run = await withState(chat, firstName, state => { state.pendingMarketplaceListing = null; return { ok: true }; }, callbackId, updateContext);
-    await sendFn(chat, run.result?.duplicate ? "↩️ Действие уже обработано." : "Выставление отменено.", { reply_markup: { inline_keyboard: [[{ text: "🌐 Общий рынок", callback_data: "ag:pmarket:0" }], [{ text: "⬅️ Меню", callback_data: "ag:home" }]] } });
+    const run = await withState(chat, firstName, state => {
+      const hadPending = Boolean(state.pendingMarketplaceListing?.vehicleId);
+      state.pendingMarketplaceListing = null;
+      return { ok: true, hadPending };
+    }, callbackId, updateContext, ({ result }) => [{
+      messageKey: "marketplace-cancel-confirmation",
+      payload: {
+        text: result?.hadPending ? "Выставление отменено." : "Активное выставление не найдено.",
+        extra: { reply_markup: { inline_keyboard: [[{ text: "🌐 Общий рынок", callback_data: "ag:pmarket:0" }], [{ text: "⬅️ Меню", callback_data: "ag:home" }]] } }
+      }
+    }]);
+    if (!run.outboxQueued) {
+      await sendFn(chat, run.result?.duplicate ? "↩️ Действие уже обработано." : (run.result?.hadPending ? "Выставление отменено." : "Активное выставление не найдено."), {
+        reply_markup: { inline_keyboard: [[{ text: "🌐 Общий рынок", callback_data: "ag:pmarket:0" }], [{ text: "⬅️ Меню", callback_data: "ag:home" }]] }
+      });
+    }
     return true;
   }
   if(action==="pmarket_cancel") {
