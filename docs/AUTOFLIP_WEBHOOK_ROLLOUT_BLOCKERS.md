@@ -107,3 +107,11 @@ The webhook backend remains **not implemented and not deployable** until the abo
 - This is deliberately one callback path, not full coverage. Duplicate-update fallback notices, marketplace cancellation, listing creation from text, other game callbacks, and service-owned battle/duel transactions are not yet migrated.
 - The outbox payload is a text-only `sendMessage` with an inline keyboard; no media is involved.
 - This producer has not been enabled in any deployed environment. The Worker and webhook remain disabled.
+
+## Marketplace cancellation response producer (2026-12-03)
+
+- The `ag:pmarket_cancel_pending` callback now clears `pendingMarketplaceListing` and queues its confirmation in the same `withState()` PostgreSQL transaction when journaling context and the Outbox worker feature flag are both enabled.
+- The response text distinguishes an actual pending selection from an already-empty selection.
+- The existing direct-send path remains the fallback when the Outbox is disabled or no trusted update context is supplied.
+- The marketplace Outbox integration test now checks both selection and cancellation: persisted game state, pending outbox rows, expected inline keyboards, and absence of duplicate direct sends.
+- Marketplace listing creation from a price text message remains non-atomic across marketplace service and player-state transactions; it is still a webhook rollout blocker.
