@@ -88,3 +88,13 @@ The webhook backend remains **not implemented and not deployable** until the abo
 - `markTelegramOutboxSent()` and `markTelegramOutboxFailed()` record completion or schedule a bounded retry delay.
 - These are database primitives only. There is not yet a production sender loop, Telegram API adapter, dead-letter policy, or integration that writes game replies to the outbox. A crash after Telegram accepts a send but before the sent status is stored can still cause a duplicate on retry; delivery is at-least-once, not exactly-once.
 - Do not enable webhook delivery until all state-changing operations enqueue their responses in the same transaction and a supervised sender is tested against the isolated bot/database.
+
+
+## Opt-in Telegram Outbox sender (2026-12-03)
+
+- Added `relay/telegram-outbox-worker.js`, a supervised sender loop that leases due outbox rows, validates a deliberately narrow `sendMessage` payload, calls the injected Telegram send function, marks success, and schedules capped exponential retries on failure.
+- Added worker unit tests for payload validation, retry backoff, successful delivery, API failure, and malformed payloads.
+- `telegram-bot.js` can start the sender only when `TELEGRAM_OUTBOX_WORKER_ENABLED=true`, `TELEGRAM_UPDATE_JOURNAL_ENABLED=true`, `TELEGRAM_BOT_KEY`, `TELEGRAM_BOT_TOKEN`, and `DATABASE_URL` are configured. It is off by default and is stopped on graceful shutdown.
+- The sender is not yet enabled in any environment. No Render environment variables were changed. It currently has no eligible production game responses because existing handlers still call Telegram directly instead of inserting their response payloads into `telegram_outbox` in the same game transaction.
+- Delivery remains at-least-once: if Telegram accepts a message and the process crashes before `markTelegramOutboxSent`, a retry may send it again. The sender does not claim exactly-once semantics.
+- This is not sufficient to enable webhook mode. The game mutation/outbox integration, dispatcher acknowledgement order, text and service-owned transaction coverage, and isolated end-to-end testing remain rollout blockers.
