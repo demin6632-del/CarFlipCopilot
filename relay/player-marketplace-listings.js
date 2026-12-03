@@ -87,6 +87,15 @@ async function createMarketplaceListing(pool, input) {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
+    // Preserve the public API's authorization response before requiring a seller profile.
+    const preview = await client.query(
+      "SELECT seller_chat_id FROM autonomous_marketplace_listings WHERE id=$1::uuid",
+      [String(input?.listingId ?? "")]
+    );
+    if (!preview.rowCount) throw marketplaceError("LISTING_NOT_FOUND", "Listing was not found");
+    if (String(preview.rows[0].seller_chat_id) !== sellerChatId) {
+      throw marketplaceError("NOT_SELLER", "Only the listing owner can cancel it");
+    }
     const stateResult = await client.query(
       "SELECT state FROM autonomous_game_state WHERE chat_id=$1 FOR UPDATE",
       [sellerChatId]
