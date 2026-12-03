@@ -157,6 +157,38 @@ test("marketplace selection commits its player prompt to the outbox with game st
     assert.match(listingReply.rows[0].payload.text, /850\s?000/);
     assert.equal(sent.length, 0, "queued listing confirmation must not also be sent directly");
 
+    await game.handleCallback(
+      chatId,
+      "ag:pmarket_cancel:" + listingRows.rows[0].id,
+      "Outbox Integration",
+      async (...args) => { sent.push(args); },
+      async () => {},
+      "callback-" + randomUUID(),
+      { botKey, updateId: updateId + 5, updateKind: "callback_query" }
+    );
+
+    const afterCancel = await game.load(chatId, "Outbox Integration");
+    assert.equal(
+      afterCancel.garage.find(item => String(item.id) === String(car.id))?.marketplaceListingId,
+      undefined,
+      "cancelled vehicle must be unlocked in the same transaction"
+    );
+    const cancelledListing = await pool.query(
+      "SELECT status FROM autonomous_marketplace_listings WHERE id=$1::uuid",
+      [listingRows.rows[0].id]
+    );
+    assert.equal(cancelledListing.rows[0].status, "cancelled");
+
+    const cancelListingReply = await pool.query(
+      "SELECT chat_id,payload,status FROM telegram_outbox WHERE bot_key=$1 AND update_id=$2",
+      [botKey, String(updateId + 5)]
+    );
+    assert.equal(cancelListingReply.rowCount, 1, "listing cancellation response must share the listing transaction");
+    assert.equal(cancelListingReply.rows[0].chat_id, String(chatId));
+    assert.equal(cancelListingReply.rows[0].status, "pending");
+    assert.match(cancelListingReply.rows[0].payload.text, /ОБЪЯВЛЕНИЕ СНЯТО/);
+    assert.equal(sent.length, 0, "queued listing cancellation must not also be sent directly");
+
     const screenState = await game.load(chatId, "Outbox Integration");
     screenState.pendingPurchase = null;
     await game.save(chatId, screenState);
