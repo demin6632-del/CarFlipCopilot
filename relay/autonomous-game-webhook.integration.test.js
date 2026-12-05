@@ -191,14 +191,14 @@ async function run() {
 
     // /start queues the persistent reply keyboard and game screen in one journaled transaction.
     const startChat = "webhook-start-" + suffix;
-    const startUpdate = 810000008;
+    const startupUpdate = 810000008;
     const replyKeyboard = {
       keyboard: [[{ text: "🎮 Open AUTOFLIP", web_app: { url: "https://example.test/app" } }]],
       resize_keyboard: true,
       is_persistent: true
     };
-    await game.open(startChat, "Start Tester", send, context(startUpdate), replyKeyboard);
-    const startMessages = await outboxFor(startUpdate);
+    await game.open(startChat, "Start Tester", send, context(startupUpdate), replyKeyboard);
+    const startMessages = await outboxFor(startupUpdate);
     assert.equal(startMessages.rowCount, 2);
     assert.deepEqual(
       startMessages.rows.map(row => row.message_key).sort(),
@@ -243,7 +243,7 @@ async function run() {
        WHERE j.bot_key=$1 AND j.update_id=ANY($2::bigint[])
        GROUP BY j.update_id
        HAVING COUNT(o.id)=0`,
-      [botKey, [createUpdate, joinUpdate, startUpdate, duelCreateUpdate, duelJoinUpdate, cancelCreateUpdate, cancelUpdate, startUpdate, helpUpdate]]
+      [botKey, [createUpdate, joinUpdate, startUpdate, duelCreateUpdate, duelJoinUpdate, cancelCreateUpdate, cancelUpdate, startupUpdate, helpUpdate]]
     );
     assert.equal(missingOutbox.rowCount, 0);
 
