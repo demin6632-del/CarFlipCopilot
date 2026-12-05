@@ -1206,10 +1206,17 @@ async function createStreetDuel(chat,name,carId,callbackId){
   }catch(e){await client.query("ROLLBACK").catch(()=>{});throw e;}finally{client.release();}
 }
 
-async function cancelStreetDuel(chat,duelId){
+async function cancelStreetDuel(chat,duelId,updateContext){
   const p=db();if(!p)throw new Error("DATABASE_URL не настроен");const pool=await p;const client=await pool.connect();
   try{
     await client.query("BEGIN");
+    if(updateContext){
+      const claimed=await claimUpdateInTransaction(client,{
+        botKey:updateContext.botKey,updateId:updateContext.updateId,
+        chatId:chat,updateKind:updateContext.updateKind||"callback_query"
+      });
+      if(!claimed){await client.query("ROLLBACK");return {ok:false,reason:"duplicate",duplicate:true};}
+    }
     const dr=await client.query("SELECT * FROM autonomous_street_duels WHERE id=$1 AND status='open' FOR UPDATE",[Number(duelId)]);
     if(!dr.rowCount){await client.query("ROLLBACK");return {ok:false,reason:"closed"};}
     const duel=dr.rows[0];
@@ -1222,7 +1229,21 @@ async function cancelStreetDuel(chat,duelId){
     await syncVehiclePlateRegistry(client,String(chat),state,createUniqueVehiclePlate);
     await client.query("UPDATE autonomous_game_state SET state=$2::jsonb,updated_at=now() WHERE chat_id=$1",[String(chat),JSON.stringify(state)]);
     const upd=await client.query("UPDATE autonomous_street_duels SET status='cancelled',result=$2::jsonb,finished_at=now() WHERE id=$1 RETURNING *",[duel.id,JSON.stringify({winnerName:"Вызов отменён",payout:Number(duel.stake),fee:0})]);
-    await client.query("COMMIT");return {ok:true,duel:upd.rows[0]};
+    if(updateContext){
+      await enqueueTelegramMessageInTransaction(client,{
+        botKey:updateContext.botKey,updateId:updateContext.updateId,
+        messageKey:"street-duel-cancelled:"+String(duel.id),
+        chatId:chat,
+        payload:{
+          text:"✅ Вызов отменён. Ставка "+fmt(duel.stake)+" возвращена.",
+          extra:{reply_markup:{inline_keyboard:[
+            [{text:"🔄 Открыть уличные дуэли",callback_data:"ag:duel"}],
+            [{text:"⬅️ Главное меню",callback_data:"ag:home"}]
+          ]}}
+        }
+      });
+    }
+    await client.query("COMMIT");return {ok:true,duel:upd.rows[0],outboxQueued:Boolean(updateContext)};
   }catch(e){await client.query("ROLLBACK").catch(()=>{});throw e;}finally{client.release();}
 }
 async function joinStreetDuel(chat,name,duelId){
@@ -1950,9 +1971,11 @@ async function handleCallback(chat,data,firstName,sendFn,answerFn,callbackId,upd
     await sendFn(chat,result.ok?"🏁 Вызов создан! 50 000 ₽ списаны и зарезервированы.":"⚠️ "+(messages[result.reason]||"Не удалось создать вызов."),{reply_markup:streetDuelKeyboard(duel,chat,state)});return true;
   }
   if(action==="duel_cancel"){
-    const result=await cancelStreetDuel(chat,id),state=await load(chat,firstName);
+    const result=await cancelStreetDuel(chat,id,updateContext);
+    if(result.outboxQueued)return true;
+    const state=await load(chat,firstName);
     const duel=result.duel||await getOpenStreetDuel()||await getStreetDuelForPlayer(chat);
-    const message=result.ok?"✅ Вызов отменён. Ставка 50 000 ₽ возвращена.":(result.reason==="owner"?"⚠️ Отменить вызов может только его создатель.":"⚠️ Этот вызов уже закрыт.");
+    const message=result.ok?"✅ Вызов отменён. Ставка 50 000 ₽ возвращена.":(result.reason==="owner"?"⚠️ Отменить вызов может только его создатель.":(result.reason==="duplicate"?"↩️ Это действие уже обработано.":"⚠️ Этот вызов уже закрыт."));
     await sendFn(chat,message,{reply_markup:streetDuelKeyboard(duel,chat,state)});return true;
   }
   if(action==="duel_join"){
