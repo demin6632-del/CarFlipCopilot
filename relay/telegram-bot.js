@@ -12,7 +12,7 @@ const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || "";
 const API = "https://api.telegram.org/bot" + BOT_TOKEN;
 const HEALTH_PORT = Number(process.env.PORT || 10000);
 const keepAliveAgent = new https.Agent({keepAlive:true,maxSockets:32,maxFreeSockets:8,timeout:60000,freeSocketTimeout:15000});
-let offset=0,polling=false,stopOutboxWorker=null;
+let offset=0,polling=false,stopOutboxWorker=null,outboxWorkerStarted=false;
 let pollStatePoolPromise=null;
 const updateQueues=new Map();
 const failedUpdateAttempts=new Map();
@@ -71,7 +71,7 @@ const healthServer = http.createServer(async (req,res)=>{
   }
   if (req.method === "POST" && req.url === "/telegram/webhook") {
     if (process.env.TELEGRAM_WEBHOOK_MODE !== "true") return respondJson(res, 503, { error: "webhook_mode_disabled" });
-    if (process.env.TELEGRAM_UPDATE_JOURNAL_ENABLED !== "true" || process.env.TELEGRAM_OUTBOX_WORKER_ENABLED !== "true" || !process.env.TELEGRAM_BOT_KEY || !BOT_TOKEN) {
+    if (process.env.TELEGRAM_UPDATE_JOURNAL_ENABLED !== "true" || process.env.TELEGRAM_OUTBOX_WORKER_ENABLED !== "true" || !outboxWorkerStarted || !process.env.TELEGRAM_BOT_KEY || !BOT_TOKEN) {
       return respondJson(res, 503, { error: "webhook_delivery_not_configured" });
     }
     if (!safeSecretEqual(process.env.BACKEND_WEBHOOK_SECRET, req.headers["x-autoflip-worker-secret"])) {
@@ -434,6 +434,7 @@ async function loop(){
 async function gracefulShutdown(signal){
   console.log("RENDER SHUTDOWN:",signal);polling=false;
   if(stopOutboxWorker){try{stopOutboxWorker();}catch(e){}stopOutboxWorker=null;}
+  outboxWorkerStarted=false;
   try{healthServer.close();}catch(e){}
   try{await releaseTelegramPollLock();}catch(e){}
   process.exit(0);
@@ -460,6 +461,7 @@ autonomousGame.init().then(async ok=>{
       leaseSeconds:120,
       onError:(error,row)=>console.error("TELEGRAM OUTBOX DELIVERY ERROR:",row?.id||"worker",error?.message||error)
     });
+    outboxWorkerStarted=true;
     console.log("Telegram Outbox sender started (opt-in; leased at-least-once delivery).");
   }
 }).catch(e=>console.log("Autonomous game DB init:",e.message));
