@@ -21,10 +21,9 @@ The test-only branch contains the Cloudflare Worker/Queues ingress scaffold, the
 ## Automated validation
 
 - Disposable PostgreSQL 18 GitHub Actions workflow runs the autonomous economy integration suite, account-linking unit tests, and webhook integration suite.
-- Latest completed PostgreSQL integration run: `47492915550` — success. It covered battle/duel operations, duplicate concurrent updates, balance and ledger effects, Outbox responses for both players, startup/help, account-link success/duplicate/invalid-code behavior, and car-photo Outbox enqueueing.
-- Latest completed Telegram delivery workflow: `47492920703` — success. JavaScript syntax checks and Telegram delivery tests passed, including HTTPS photo payload normalization.
-- Latest Cloudflare Worker workflow: `47492920704` — success.
-- A further unit test was added to verify that the Outbox delivery adapter forwards photo payloads to its Telegram sender; it is awaiting the next CI run.
+- Latest completed PostgreSQL integration run: `47493027390` — success. It covered battle/duel operations, duplicate concurrent updates, balance and ledger effects, Outbox responses for both players, startup/help, account-link success/duplicate/invalid-code behavior, and car-photo Outbox enqueueing.
+- Latest completed Telegram delivery workflow: `47493027445` — success. JavaScript syntax checks and Telegram delivery tests passed, including HTTPS photo payload normalization and forwarding photo payloads to the Telegram adapter.
+- Latest Cloudflare Worker workflow: `47493027397` — success.
 - Isolated Neon project `autoflip-test-db` was found with its default test branch archived. A separate QA branch `autoflip-battle-duel-qa` was created from it; the delivery table/index schema and duplicate-key behavior were checked with temporary QA rows that were deleted. No production Neon project was accessed.
 
 ## Remaining work before a live test
