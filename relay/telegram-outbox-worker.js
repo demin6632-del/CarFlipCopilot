@@ -23,9 +23,20 @@ function normalizeOutboxPayload(payload) {
     throw new TypeError("Outbox payload.extra must be an object");
   }
   // Outbox payloads are intentionally limited to sendMessage-compatible fields.
-  const allowed = new Set(["reply_markup", "parse_mode", "disable_web_page_preview", "disable_notification", "protect_content"]);
+  const allowed = new Set(["reply_markup", "parse_mode", "disable_web_page_preview", "disable_notification", "protect_content", "photo_url"]);
   for (const key of Object.keys(extra)) {
     if (!allowed.has(key)) throw new TypeError("Unsupported Telegram outbox option: " + key);
+  }
+  if (extra.photo_url != null) {
+    if (typeof extra.photo_url !== "string" || extra.photo_url.length > 2048) {
+      throw new TypeError("Outbox photo_url must be a short HTTPS URL");
+    }
+    let photoUrl;
+    try { photoUrl = new URL(extra.photo_url); }
+    catch { throw new TypeError("Outbox photo_url must be a valid HTTPS URL"); }
+    if (photoUrl.protocol !== "https:" || !photoUrl.hostname) {
+      throw new TypeError("Outbox photo_url must use HTTPS");
+    }
   }
   return { text: payload.text, extra };
 }
