@@ -1037,12 +1037,16 @@ function battleKeyboard(battle,chat) {
     [{text:"📦 Контейнеры",callback_data:"ag:containers"}]
   ]};
 }
-async function createContainerBattle(chat,name,callbackId) {
+async function createContainerBattle(chat,name,callbackId,updateContext) {
   const p=db(); if(!p) throw new Error("DATABASE_URL не настроен");
   const pool=await p;
   const client=await pool.connect();
   try{
     await client.query("BEGIN");
+    if(updateContext){
+      const claimed=await claimUpdateInTransaction(client,{botKey:updateContext.botKey,updateId:updateContext.updateId,chatId:chat,updateKind:updateContext.updateKind||"callback_query"});
+      if(!claimed){await client.query("ROLLBACK");return {ok:false,reason:"duplicate",duplicate:true};}
+    }
     await client.query("SELECT pg_advisory_xact_lock(834721905)");
     const active=await client.query("SELECT id FROM autonomous_container_battles WHERE status='open' ORDER BY created_at DESC LIMIT 1 FOR UPDATE");
     if(active.rowCount){await client.query("ROLLBACK");return {ok:false,reason:"exists",battle:await getContainerBattle()};}
@@ -1066,15 +1070,23 @@ async function createContainerBattle(chat,name,callbackId) {
     await syncVehiclePlateRegistry(client,String(chat),state,createUniqueVehiclePlate);
     await client.query("UPDATE autonomous_game_state SET state=$2::jsonb,updated_at=now() WHERE chat_id=$1",[String(chat),JSON.stringify(state)]);
     const r=await client.query("INSERT INTO autonomous_container_battles(status,owner_chat_id,entry_fee,players) VALUES('open',$1,100000,$2::jsonb) RETURNING id,status,owner_chat_id,entry_fee,players,results,created_at",[String(chat),JSON.stringify([{chatId:String(chat),name:String(name||"Перекуп")}])]);
-    await client.query("COMMIT");return {ok:true,battle:r.rows[0]};
+    if(updateContext) await enqueueTelegramMessageInTransaction(client,{
+      botKey:updateContext.botKey,updateId:updateContext.updateId,messageKey:"container-battle-created:"+String(r.rows[0].id),chatId:chat,
+      payload:{text:"✅ Комната контейнерной битвы №"+r.rows[0].id+" создана. Взнос 100 000 ₽ списан. Приглашай других игроков!",extra:{reply_markup:battleKeyboard(r.rows[0],chat)}}
+    });
+    await client.query("COMMIT");return {ok:true,battle:r.rows[0],outboxQueued:Boolean(updateContext)};
   }catch(e){await client.query("ROLLBACK").catch(()=>{});throw e;}finally{client.release();}
 }
-async function joinContainerBattle(chat,name,battleId) {
+async function joinContainerBattle(chat,name,battleId,updateContext) {
   const p=db(); if(!p) throw new Error("DATABASE_URL не настроен");
   const pool=await p;
   const client=await pool.connect();
   try{
     await client.query("BEGIN");
+    if(updateContext){
+      const claimed=await claimUpdateInTransaction(client,{botKey:updateContext.botKey,updateId:updateContext.updateId,chatId:chat,updateKind:updateContext.updateKind||"callback_query"});
+      if(!claimed){await client.query("ROLLBACK");return {ok:false,reason:"duplicate",duplicate:true};}
+    }
     const r=await client.query("SELECT * FROM autonomous_container_battles WHERE id=$1 AND status='open' FOR UPDATE",[Number(battleId)]);
     if(!r.rowCount){await client.query("ROLLBACK");return {ok:false,reason:"closed"};}
     const battle=r.rows[0], players=Array.isArray(battle.players)?battle.players:[];
@@ -1095,7 +1107,11 @@ async function joinContainerBattle(chat,name,battleId) {
     await client.query("UPDATE autonomous_game_state SET state=$2::jsonb,updated_at=now() WHERE chat_id=$1",[String(chat),JSON.stringify(state)]);
     players.push({chatId:String(chat),name:String(name||"Перекуп")});
     const upd=await client.query("UPDATE autonomous_container_battles SET players=$2::jsonb WHERE id=$1 RETURNING id,status,owner_chat_id,entry_fee,players,results,created_at",[battle.id,JSON.stringify(players)]);
-    await client.query("COMMIT");return {ok:true,battle:upd.rows[0]};
+    if(updateContext) await enqueueTelegramMessageInTransaction(client,{
+      botKey:updateContext.botKey,updateId:updateContext.updateId,messageKey:"container-battle-joined:"+String(battle.id),chatId:chat,
+      payload:{text:"⚔️ Ты вступил в битву №"+battle.id+". Взнос "+fmt(battle.entry_fee)+" ₽ списан.",extra:{reply_markup:battleKeyboard(upd.rows[0],chat)}}
+    });
+    await client.query("COMMIT");return {ok:true,battle:upd.rows[0],outboxQueued:Boolean(updateContext)};
   }catch(e){await client.query("ROLLBACK").catch(()=>{});throw e;}finally{client.release();}
 }
 async function startContainerBattle(chat,battleId) {
@@ -2040,13 +2056,15 @@ async function handleCallback(chat,data,firstName,sendFn,answerFn,callbackId,upd
     return true;
   }
   if(action==="battle_create"){
-    const result=await createContainerBattle(chat,firstName,callbackId);
+    const result=await createContainerBattle(chat,firstName,callbackId,updateContext);
+    if(result.outboxQueued||(updateContext&&result.duplicate))return true;
     const battle=result.battle||await getContainerBattle();
     await sendFn(chat,result.ok?"✅ Комната создана. Приглашай других игроков!": "⚠️ Уже есть открытая комната. Можно присоединиться к ней.",{reply_markup:battleKeyboard(battle,chat)});
     return true;
   }
   if(action==="battle_join"){
-    const result=await joinContainerBattle(chat,firstName,id);
+    const result=await joinContainerBattle(chat,firstName,id,updateContext);
+    if(result.outboxQueued||(updateContext&&result.duplicate))return true;
     const battle=result.battle||await getContainerBattle();
     const messages={closed:"Комната уже закрыта.",joined:"Ты уже участник этой комнаты.",full:"В комнате уже 10 участников.",other_room:"Ты уже записан в другую открытую битву.",no_profile:"Сначала открой игру командой /start.",money:"Недостаточно денег для взноса."};
     await sendFn(chat,result.ok?"⚔️ Ты вступил в битву! Взнос 100 000 ₽ списан.": "⚠️ "+(messages[result.reason]||"Не удалось вступить."),{reply_markup:battleKeyboard(battle,chat)});
