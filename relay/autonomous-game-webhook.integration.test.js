@@ -302,6 +302,17 @@ async function run() {
     await callback(owner, "ag:duel", "Webhook Owner", "webhook-duel-screen-" + suffix, duelScreenUpdate);
     assert.ok((await outboxFor(duelScreenUpdate)).rowCount >= 1);
 
+    // Replayed callback IDs arriving under a new Telegram update_id must get a durable rejection response.
+    const replayCallbackId = "webhook-generic-replayed-callback-" + suffix;
+    const firstReplayUpdate = 810000023;
+    const secondReplayUpdate = 810000024;
+    await callback(owner, "ag:stats", "Webhook Owner", replayCallbackId, firstReplayUpdate);
+    assert.equal((await outboxFor(firstReplayUpdate)).rowCount, 1);
+    await callback(owner, "ag:stats", "Webhook Owner", replayCallbackId, secondReplayUpdate);
+    const replayOutbox = await outboxFor(secondReplayUpdate);
+    assert.equal(replayOutbox.rowCount, 1);
+    assert.match(replayOutbox.rows[0].payload.text, /уже было обработано/);
+
     // /link redeems the challenge and persists its success message in the same transaction.
     const linkedUserId = "910000000000001";
     const linkChallenge = await issueTelegramLinkChallenge(pool, linkedUserId);
@@ -364,7 +375,7 @@ async function run() {
        WHERE j.bot_key=$1 AND j.update_id=ANY($2::bigint[])
        GROUP BY j.update_id
        HAVING COUNT(o.id)=0`,
-      [botKey, [createUpdate, joinUpdate, startUpdate, duelCreateUpdate, duelJoinUpdate, cancelCreateUpdate, cancelUpdate, startupUpdate, helpUpdate, linkUpdate, invalidLinkUpdate, photoUpdate, rejectedCreateUpdate, rejectedStartUpdate, alreadyJoinedUpdate, selfJoinUpdate, rejectedCancelUpdate, selectVehicleUpdate, invalidPriceUpdate, browseUpdate, battleScreenUpdate, duelScreenUpdate]]
+      [botKey, [createUpdate, joinUpdate, startUpdate, duelCreateUpdate, duelJoinUpdate, cancelCreateUpdate, cancelUpdate, startupUpdate, helpUpdate, linkUpdate, invalidLinkUpdate, photoUpdate, rejectedCreateUpdate, rejectedStartUpdate, alreadyJoinedUpdate, selfJoinUpdate, rejectedCancelUpdate, selectVehicleUpdate, invalidPriceUpdate, browseUpdate, battleScreenUpdate, duelScreenUpdate, firstReplayUpdate, secondReplayUpdate]]
     );
     assert.equal(missingOutbox.rowCount, 0);
 
