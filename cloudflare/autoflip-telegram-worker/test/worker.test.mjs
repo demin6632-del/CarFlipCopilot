@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import worker from "../src/index.mjs";
+import { readFile } from "node:fs/promises";
 
 const env = {
   TELEGRAM_WEBHOOK_SECRET: "test-secret",
@@ -37,4 +38,11 @@ test("rejects malformed update ids", async () => {
     body: JSON.stringify({ update_id: "42" })
   }), env);
   assert.equal(response.status, 400);
+});
+
+test("configures a dead-letter queue for updates that exhaust retries", async () => {
+  const config = await readFile(new URL("../wrangler.toml", import.meta.url), "utf8");
+  assert.match(config, /queue = "autoflip-telegram-updates"/);
+  assert.match(config, /dead_letter_queue = "autoflip-telegram-updates-dlq"/);
+  assert.match(config, /max_retries = 12/);
 });
