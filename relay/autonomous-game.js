@@ -1662,6 +1662,29 @@ async function enqueueUpdateMessages(chat, updateContext, messages) {
   }
 }
 
+async function renderWithUpdateOutbox(chat, updateContext, sendFn, render, messagePrefix) {
+  if (!updateContext || process.env.TELEGRAM_OUTBOX_WORKER_ENABLED !== "true") {
+    return render(sendFn);
+  }
+  const collected = [];
+  const collectSend = async (targetChat, text, extra) => {
+    let safeText = String(text ?? "");
+    if (!safeText.trim() && extra?.photo_url) safeText = "🚘 Фото автомобиля";
+    collected.push({ chatId: targetChat == null ? chat : targetChat, text: safeText, extra });
+    return true;
+  };
+  const result = await render(collectSend);
+  if (!collected.length) return result;
+  const messages = collected.map((item, index) => ({
+    messageKey: messagePrefix + "-" + String(index + 1),
+    chatId: item.chatId,
+    payload: item.extra ? { text: item.text, extra: item.extra } : { text: item.text }
+  }));
+  const delivery = await enqueueUpdateMessages(chat, updateContext, messages);
+  if (delivery.queued || delivery.duplicate) return result ?? true;
+  return render(sendFn);
+}
+
 async function open(chat, firstName, sendFn, updateContext, replyKeyboard) {
   const keyboardText = "🎮 КНОПКИ УПРАВЛЕНИЯ AUTOFLIP\nВыбирай раздел кнопками внизу. Вводить команды вручную не нужно.";
   if (updateContext && process.env.TELEGRAM_OUTBOX_WORKER_ENABLED === "true") {
@@ -2079,10 +2102,10 @@ function parseMarketplacePrice(value) {
 async function handleCallback(chat,data,firstName,sendFn,answerFn,callbackId,updateContext) {
   if(!String(data).startsWith("ag:")) return false;
   const [_,action,id,extra]=String(data).split(":");
-  if(action==="pmarket") return marketplaceBrowseScreen(chat, Math.max(0, Number(id)||0), sendFn);
-  if(action==="pmarket_view") return marketplaceDetailScreen(chat, id, sendFn, Math.max(0, Number(extra)||0));
-  if(action==="pmarket_mine") return marketplaceMineScreen(chat, sendFn);
-  if(action==="pmarket_sell") return marketplaceSellScreen(chat, firstName, sendFn);
+  if(action==="pmarket") return renderWithUpdateOutbox(chat,updateContext,sendFn,send=>marketplaceBrowseScreen(chat,Math.max(0,Number(id)||0),send),"marketplace-browse");
+  if(action==="pmarket_view") return renderWithUpdateOutbox(chat,updateContext,sendFn,send=>marketplaceDetailScreen(chat,id,send,Math.max(0,Number(extra)||0)),"marketplace-detail");
+  if(action==="pmarket_mine") return renderWithUpdateOutbox(chat,updateContext,sendFn,send=>marketplaceMineScreen(chat,send),"marketplace-mine");
+  if(action==="pmarket_sell") return renderWithUpdateOutbox(chat,updateContext,sendFn,send=>marketplaceSellScreen(chat,firstName,send),"marketplace-sell");
   if(action==="pmarket_vehicle") {
     const selected = await withState(chat, firstName, state => {
       const car = (Array.isArray(state.garage) ? state.garage : []).find(item => String(item.id) === String(id));
@@ -2177,16 +2200,18 @@ async function handleCallback(chat,data,firstName,sendFn,answerFn,callbackId,upd
     }
     return true;
   }
-  if(action==="duel"){ 
-    const duel=await getOpenStreetDuel(),state=await load(chat,firstName);
-    const shown=duel||await getStreetDuelForPlayer(chat);
-    await screen(sendFn,chat,state,streetDuelText(shown,chat),streetDuelKeyboard(shown,chat,state));return true;
+  if(action==="duel"){
+    return renderWithUpdateOutbox(chat,updateContext,sendFn,async send=>{
+      const duel=await getOpenStreetDuel(),state=await load(chat,firstName);
+      const shown=duel||await getStreetDuelForPlayer(chat);
+      await screen(send,chat,state,streetDuelText(shown,chat),streetDuelKeyboard(shown,chat,state));
+      return true;
+    },"street-duel-screen");
   }
   if(action==="duel_ai"){
-    await sendFn(chat,"⚠️ Дуэли с ИИ отключены. В AUTOFLIP соперниками могут быть только реальные игроки.",{
+    return renderWithUpdateOutbox(chat,updateContext,sendFn,send=>send(chat,"⚠️ Дуэли с ИИ отключены. В AUTOFLIP соперниками могут быть только реальные игроки.",{
       reply_markup:{inline_keyboard:[[{text:"🏁 Открыть уличные дуэли",callback_data:"ag:duel"}],[{text:"⬅️ Главное меню",callback_data:"ag:home"}]]}
-    });
-    return true;
+    }),"street-duel-ai-disabled");
   }
   if(action==="duel_create"){
     const result=await createStreetDuel(chat,firstName,id,callbackId,updateContext);
@@ -2212,9 +2237,10 @@ async function handleCallback(chat,data,firstName,sendFn,answerFn,callbackId,upd
     await screen(sendFn,chat,state,result.ok?streetDuelText(result.duel,chat):"⚠️ "+(messages[result.reason]||"Не удалось принять вызов."),streetDuelKeyboard(duel,chat,state));return true;
   }
   if(action==="battle"||action==="battle_results"){
-    const battle=action==="battle_results"?await containerBattleForPlayer(chat):await getContainerBattle();
-    await sendFn(chat,battleText(battle,chat),{reply_markup:battleKeyboard(battle,chat)});
-    return true;
+    return renderWithUpdateOutbox(chat,updateContext,send=>Promise.resolve().then(async()=>{
+      const battle=action==="battle_results"?await containerBattleForPlayer(chat):await getContainerBattle();
+      return send(chat,battleText(battle,chat),{reply_markup:battleKeyboard(battle,chat)});
+    }),"container-battle-screen");
   }
   if(action==="battle_create"){
     const result=await createContainerBattle(chat,firstName,callbackId,updateContext);
@@ -2247,24 +2273,28 @@ async function handleCallback(chat,data,firstName,sendFn,answerFn,callbackId,upd
   try { await answerFn?.(); } catch {}
   if(action==="home"){await open(chat,firstName,sendFn,updateContext);return true;}
   if(action==="championship"){
-    try {
-      const text=await streetDuelChampionshipText(chat);
-      await sendFn(chat,text,{reply_markup:menu()});
-    } catch(e) {
-      console.log("CHAMPIONSHIP ERROR:",e?.stack||e?.message||e);
-      await sendFn(chat,"⚠️ Не удалось загрузить чемпионат. Попробуй ещё раз.",{reply_markup:menu()});
-    }
-    return true;
+    return renderWithUpdateOutbox(chat,updateContext,sendFn,async send=>{
+      try {
+        const text=await streetDuelChampionshipText(chat);
+        await send(chat,text,{reply_markup:menu()});
+      } catch(e) {
+        console.log("CHAMPIONSHIP ERROR:",e?.stack||e?.message||e);
+        await send(chat,"⚠️ Не удалось загрузить чемпионат. Попробуй ещё раз.",{reply_markup:menu()});
+      }
+      return true;
+    },"championship-screen");
   }
   if(action==="leaderboard"){
-    try {
-      const text=await leaderboardText(chat);
-      await sendFn(chat,text,{reply_markup:menu()});
-    } catch(e) {
-      console.log("LEADERBOARD ERROR:",e?.stack||e?.message||e);
-      await sendFn(chat,"⚠️ Не удалось загрузить рейтинг. Попробуй ещё раз.",{reply_markup:menu()});
-    }
-    return true;
+    return renderWithUpdateOutbox(chat,updateContext,sendFn,async send=>{
+      try {
+        const text=await leaderboardText(chat);
+        await send(chat,text,{reply_markup:menu()});
+      } catch(e) {
+        console.log("LEADERBOARD ERROR:",e?.stack||e?.message||e);
+        await send(chat,"⚠️ Не удалось загрузить рейтинг. Попробуй ещё раз.",{reply_markup:menu()});
+      }
+      return true;
+    },"leaderboard-screen");
   }
   const run=await withState(chat,firstName,state=>{
     const advancesTurn = new Set(["refresh","diagnose","diagnose_deep","offer","buy","repair","prep","sell","negotiate","reject","accept","plate_refresh","platebuy","platesell","pmrefresh","pmbuy","borrow","repay","rollback","crate_open","part_sell"]).has(action);
