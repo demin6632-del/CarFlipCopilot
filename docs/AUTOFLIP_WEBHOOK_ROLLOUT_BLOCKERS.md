@@ -153,3 +153,34 @@ The webhook backend remains **not implemented and not deployable** until the abo
 - The `ag:pmarket_cancel:<listingId>` callback now changes listing status, unlocks the vehicle in the garage state, claims the Telegram update, and queues the confirmation in one transaction.
 - The original standalone `cancelMarketplaceListing(pool, input)` API remains available for non-Telegram callers.
 - A PostgreSQL integration test now verifies the listing becomes cancelled, the vehicle lock is removed, and the Outbox confirmation is pending with no direct duplicate send. The full Relay Telegram Bot Check run 1005 passed, including the standalone service authorization contract and the new transactional game/Outbox integration scenario.
+
+## Current audit update (2026-12-05)
+
+This section supersedes earlier historical notes above where they say that container battles and street duels are still wholly unmigrated.
+
+### Coverage now present in the branch
+
+- The shared `withState()` transaction claims the Telegram `update_id` before applying the state mutation, and can enqueue text-only responses before the same commit.
+- Marketplace vehicle selection, pending-listing cancellation, listing creation from a price message, active-listing cancellation, and purchase-negotiation text responses have transaction-aware journal/Outbox paths.
+- The shared stateful callback dispatcher uses the same `withState()` boundary for the main game actions. Text-only screens are queued in the Outbox; photo-bearing screens intentionally fall back to direct Telegram delivery.
+- Container battle create/join/start each claim the update inside their service transaction. Successful operations enqueue confirmation/result messages in that transaction.
+- Street duel create/cancel/join each claim the update inside their service transaction. Successful operations enqueue confirmation/result messages in that transaction; duel completion queues one result message for each participant.
+- The duel and battle mutations have been syntax/primitive tested, but do not yet have equivalent isolated-Neon integration coverage for their multi-player database transactions.
+
+### Additional duplicate-response hardening
+
+- Duplicate Telegram updates in the marketplace listing creation and purchase-negotiation text paths, marketplace vehicle selection, and pending-listing cancellation no longer send a second direct response when the journal and Outbox worker feature flags are active.
+- This is duplicate-response suppression, not a complete Outbox migration for every validation or error message.
+
+### Remaining rollout blockers
+
+1. **Startup and account linking:** `/start`, `/game`, and `/perekup` still send the keyboard directly and open the game through the existing direct-send path. `/help` and `/link` also send directly; account linking has its own database side effect and needs explicit update-idempotency/response-delivery treatment.
+2. **Media responses:** photo-bearing game screens are deliberately excluded from the current text-only Outbox and still use direct Telegram sends.
+3. **Business-rule and validation replies:** several unsuccessful battle/duel operations roll back their update claim and send a direct explanation. Some stale/invalid marketplace and negotiation replies also remain direct. These paths need a clear retry and response-delivery contract.
+4. **Outbox configuration:** service-owned battle/duel success paths enqueue whenever a trusted update context is supplied. Therefore webhook mode must never be enabled unless the Outbox sender is enabled and verified in the same isolated test backend; otherwise successful operations can commit with messages left pending.
+5. **Database integration coverage:** run isolated Neon tests for battle create/join/start and duel create/cancel/join, including concurrent players, duplicate update IDs, rollback, and deadlock-sensitive lock ordering.
+6. **End-to-end rollout:** only after the above should the test bot webhook be registered and tested through Cloudflare Worker + Queue + backend + Outbox sender. No production service, production bot, or production database may be touched without separate explicit approval.
+
+### Current safety state
+
+The Worker and backend webhook remain opt-in scaffolding. They are not deployed; Telegram `setWebhook` has not been called; no Render environment variables were changed; the Outbox sender remains disabled in deployed environments; and PR #66 remains draft.
