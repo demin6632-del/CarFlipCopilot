@@ -10,14 +10,18 @@ const internalPort = Number(process.env.TELEGRAM_INTERNAL_PORT || 10001);
 if (!Number.isInteger(internalPort) || internalPort < 1 || internalPort > 65535) {
   throw new Error("TELEGRAM_INTERNAL_PORT_INVALID");
 }
+const sharedEnv = {
+  ...process.env,
+  TELEGRAM_INTERNAL_PORT: String(internalPort)
+};
 
 const web = spawn(process.execPath, [path.join(__dirname, "web-account-server.js")], {
-  env: { ...process.env },
+  env: sharedEnv,
   stdio: "inherit"
 });
 const bot = spawn(process.execPath, [path.join(__dirname, "telegram-bot.js")], {
   env: {
-    ...process.env,
+    ...sharedEnv,
     PORT: String(internalPort),
     TELEGRAM_WEBHOOK_MODE: "true"
   },
