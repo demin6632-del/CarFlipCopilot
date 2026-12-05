@@ -1175,10 +1175,18 @@ function streetDuelKeyboard(duel,chat,state){
   const rows=(state?.garage||[]).map(c=>[{text:"🚘 Вызвать: "+c.model+" · "+fmt(STREET_DUEL_STAKE),callback_data:"ag:duel_create:"+c.id}]);
   return {inline_keyboard:[...rows,[{text:"🔄 Обновить",callback_data:"ag:duel"}],[{text:"⬅️ Главное меню",callback_data:"ag:home"}]]};
 }
-async function createStreetDuel(chat,name,carId,callbackId){
+async function createStreetDuel(chat,name,carId,callbackId,updateContext){
   const p=db();if(!p)throw new Error("DATABASE_URL не настроен");const pool=await p;const client=await pool.connect();
   try{
-    await client.query("BEGIN");await client.query("SELECT pg_advisory_xact_lock(834721906)");
+    await client.query("BEGIN");
+    if(updateContext){
+      const claimed=await claimUpdateInTransaction(client,{
+        botKey:updateContext.botKey,updateId:updateContext.updateId,
+        chatId:chat,updateKind:updateContext.updateKind||"callback_query"
+      });
+      if(!claimed){await client.query("ROLLBACK");return {ok:false,reason:"duplicate",duplicate:true};}
+    }
+    await client.query("SELECT pg_advisory_xact_lock(834721906)");
     const active=await client.query("SELECT id FROM autonomous_street_duels WHERE status='open' ORDER BY created_at DESC LIMIT 1 FOR UPDATE");
     if(active.rowCount){await client.query("ROLLBACK");return {ok:false,reason:"exists",duel:await getOpenStreetDuel()};}
     const pr=await client.query("SELECT state FROM autonomous_game_state WHERE chat_id=$1 FOR UPDATE",[String(chat)]);
@@ -1202,7 +1210,18 @@ async function createStreetDuel(chat,name,carId,callbackId){
     await persistEconomyLedger(client,chat,state);
     await syncVehiclePlateRegistry(client,String(chat),state,createUniqueVehiclePlate);
     await client.query("UPDATE autonomous_game_state SET state=$2::jsonb,updated_at=now() WHERE chat_id=$1",[String(chat),JSON.stringify(state)]);
-    await client.query("COMMIT");return {ok:true,duel:r.rows[0]};
+    if(updateContext){
+      await enqueueTelegramMessageInTransaction(client,{
+        botKey:updateContext.botKey,updateId:updateContext.updateId,
+        messageKey:"street-duel-created:"+String(r.rows[0].id),
+        chatId:chat,
+        payload:{
+          text:"🏁 Вызов создан! "+fmt(STREET_DUEL_STAKE)+" списаны и зарезервированы.",
+          extra:{reply_markup:streetDuelKeyboard(r.rows[0],chat,state)}
+        }
+      });
+    }
+    await client.query("COMMIT");return {ok:true,duel:r.rows[0],outboxQueued:Boolean(updateContext)};
   }catch(e){await client.query("ROLLBACK").catch(()=>{});throw e;}finally{client.release();}
 }
 
@@ -1966,7 +1985,9 @@ async function handleCallback(chat,data,firstName,sendFn,answerFn,callbackId,upd
     return true;
   }
   if(action==="duel_create"){
-    const result=await createStreetDuel(chat,firstName,id,callbackId),duel=result.duel||await getOpenStreetDuel(),state=await load(chat,firstName);
+    const result=await createStreetDuel(chat,firstName,id,callbackId,updateContext);
+    if(result.outboxQueued||(updateContext&&result.duplicate))return true;
+    const duel=result.duel||await getOpenStreetDuel(),state=await load(chat,firstName);
     const messages={exists:"Уже есть открытый вызов. Дождись его завершения.",duplicate:"Этот вызов уже был обработан. Открой раздел дуэлей ещё раз.",no_profile:"Сначала открой игру командой /start.",car:"Эта машина уже не в гараже.",money:"Для вызова нужно 50 000 ₽."};
     await sendFn(chat,result.ok?"🏁 Вызов создан! 50 000 ₽ списаны и зарезервированы.":"⚠️ "+(messages[result.reason]||"Не удалось создать вызов."),{reply_markup:streetDuelKeyboard(duel,chat,state)});return true;
   }
