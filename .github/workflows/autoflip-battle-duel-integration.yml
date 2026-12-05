@@ -10,6 +10,8 @@ on:
       - "relay/telegram-outbox-worker.js"
       - "relay/telegram-account-linking.js"
       - "relay/telegram-link-command.js"
+      - "relay/telegram-account-linking.test.js"
+      - "relay/telegram-link-command.test.js"
       - "relay/telegram-bot.js"
       - "relay/package.json"
       - ".github/workflows/autoflip-battle-duel-integration.yml"
@@ -61,6 +63,9 @@ jobs:
         env:
           NODE_PATH: /tmp/autoflip-pg/node_modules
         run: npm run test:economy:integration
+      - name: Run Telegram account-linking unit tests
+        working-directory: relay
+        run: node telegram-account-linking.test.js && node telegram-link-command.test.js
       - name: Run webhook Outbox battle and duel integration suite
         working-directory: relay
         env:
