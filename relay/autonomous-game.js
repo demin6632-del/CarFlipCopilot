@@ -1265,10 +1265,17 @@ async function cancelStreetDuel(chat,duelId,updateContext){
     await client.query("COMMIT");return {ok:true,duel:upd.rows[0],outboxQueued:Boolean(updateContext)};
   }catch(e){await client.query("ROLLBACK").catch(()=>{});throw e;}finally{client.release();}
 }
-async function joinStreetDuel(chat,name,duelId){
+async function joinStreetDuel(chat,name,duelId,updateContext){
   const p=db();if(!p)throw new Error("DATABASE_URL не настроен");const pool=await p;const client=await pool.connect();
   try{
     await client.query("BEGIN");
+    if(updateContext){
+      const claimed=await claimUpdateInTransaction(client,{
+        botKey:updateContext.botKey,updateId:updateContext.updateId,
+        chatId:chat,updateKind:updateContext.updateKind||"callback_query"
+      });
+      if(!claimed){await client.query("ROLLBACK");return {ok:false,reason:"duplicate",duplicate:true};}
+    }
     const dr=await client.query("SELECT * FROM autonomous_street_duels WHERE id=$1 AND status='open' FOR UPDATE",[Number(duelId)]);
     if(!dr.rowCount){await client.query("ROLLBACK");return {ok:false,reason:"closed"};}
     const duel=dr.rows[0];
@@ -1306,7 +1313,27 @@ async function joinStreetDuel(chat,name,duelId){
     await client.query("UPDATE autonomous_game_state SET state=$2::jsonb,updated_at=now() WHERE chat_id=$1",[String(chat),JSON.stringify(opponent)]);
     const result={winnerChat,winnerName,payout,fee,powerDifference:Math.abs(Number(duel.challenger_power||0)-Number(opponentPower||0)),challengerRoll:Math.round(challengerRoll),opponentRoll:Math.round(opponentRoll),draw};
     const upd=await client.query("UPDATE autonomous_street_duels SET status='finished',opponent_chat_id=$2,opponent_name=$3,opponent_car=$4::jsonb,opponent_power=$5,result=$6::jsonb,finished_at=now() WHERE id=$1 RETURNING *",[duel.id,String(chat),String(name||"Соперник"),JSON.stringify(opponentCar),opponentPower,JSON.stringify(result)]);
-    await client.query("COMMIT");return {ok:true,duel:upd.rows[0],result};
+    if(updateContext){
+      const outcome=draw?"🤝 НИЧЬЯ":(winnerChat===String(duel.challenger_chat_id)?"🏆 ПОБЕДИЛ СОЗДАТЕЛЬ ВЫЗОВА":"🏆 ПОБЕДИЛ СОПЕРНИК");
+      const summary="🏁 Уличная дуэль №"+duel.id+" завершена.\\n"+outcome+"\\nВыплата победителю: "+fmt(payout)+"\\nКомиссия: "+fmt(fee)+".";
+      const keyboard={inline_keyboard:[
+        [{text:"🏁 Уличные дуэли",callback_data:"ag:duel"}],
+        [{text:"⬅️ Главное меню",callback_data:"ag:home"}]
+      ]};
+      await enqueueTelegramMessageInTransaction(client,{
+        botKey:updateContext.botKey,updateId:updateContext.updateId,
+        messageKey:"street-duel-result:challenger:"+String(duel.id),
+        chatId:duel.challenger_chat_id,
+        payload:{text:summary,extra:{reply_markup:keyboard}}
+      });
+      await enqueueTelegramMessageInTransaction(client,{
+        botKey:updateContext.botKey,updateId:updateContext.updateId,
+        messageKey:"street-duel-result:opponent:"+String(duel.id),
+        chatId:chat,
+        payload:{text:summary,extra:{reply_markup:keyboard}}
+      });
+    }
+    await client.query("COMMIT");return {ok:true,duel:upd.rows[0],result,outboxQueued:Boolean(updateContext)};
   }catch(e){await client.query("ROLLBACK").catch(()=>{});throw e;}finally{client.release();}
 }
 function containerText(state) {
@@ -2000,7 +2027,9 @@ async function handleCallback(chat,data,firstName,sendFn,answerFn,callbackId,upd
     await sendFn(chat,message,{reply_markup:streetDuelKeyboard(duel,chat,state)});return true;
   }
   if(action==="duel_join"){
-    const result=await joinStreetDuel(chat,firstName,id),state=await load(chat,firstName);
+    const result=await joinStreetDuel(chat,firstName,id,updateContext);
+    if(result.outboxQueued||(updateContext&&result.duplicate))return true;
+    const state=await load(chat,firstName);
     const duel=result.duel||await getOpenStreetDuel()||await getStreetDuelForPlayer(chat);
     const messages={closed:"Этот вызов уже завершён.",self:"Нельзя принять собственный вызов.",no_profile:"Сначала открой игру командой /start.",no_car:"В гараже нет автомобиля для гонки.",money:"Недостаточно денег для ставки 50 000 ₽."};
     await screen(sendFn,chat,state,result.ok?streetDuelText(result.duel,chat):"⚠️ "+(messages[result.reason]||"Не удалось принять вызов."),streetDuelKeyboard(duel,chat,state));return true;
