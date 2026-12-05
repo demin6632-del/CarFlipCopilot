@@ -235,6 +235,17 @@ async function run() {
     );
     assert.equal(helpProfile.rowCount, 0);
 
+    // Car detail screens preserve their photo and inline keyboard inside the durable Outbox.
+    const photoUpdate = 810000012;
+    await callback(
+      owner, "ag:car:" + ownerInitial.car.id, "Webhook Owner",
+      "webhook-car-photo-" + suffix, photoUpdate
+    );
+    const photoMessages = await outboxFor(photoUpdate);
+    assert.equal(photoMessages.rowCount, 1);
+    assert.match(photoMessages.rows[0].payload.extra.photo_url, /^https:\/\//);
+    assert.equal(photoMessages.rows[0].payload.extra.reply_markup.inline_keyboard.length > 0, true);
+
     // /link redeems the challenge and persists its success message in the same transaction.
     const linkedUserId = "910000000000001";
     const linkChallenge = await issueTelegramLinkChallenge(pool, linkedUserId);
@@ -297,7 +308,7 @@ async function run() {
        WHERE j.bot_key=$1 AND j.update_id=ANY($2::bigint[])
        GROUP BY j.update_id
        HAVING COUNT(o.id)=0`,
-      [botKey, [createUpdate, joinUpdate, startUpdate, duelCreateUpdate, duelJoinUpdate, cancelCreateUpdate, cancelUpdate, startupUpdate, helpUpdate, linkUpdate, invalidLinkUpdate]]
+      [botKey, [createUpdate, joinUpdate, startUpdate, duelCreateUpdate, duelJoinUpdate, cancelCreateUpdate, cancelUpdate, startupUpdate, helpUpdate, linkUpdate, invalidLinkUpdate, photoUpdate]]
     );
     assert.equal(missingOutbox.rowCount, 0);
 
