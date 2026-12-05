@@ -1081,6 +1081,23 @@ function battleKeyboard(battle,chat) {
     [{text:"📦 Контейнеры",callback_data:"ag:containers"}]
   ]};
 }
+async function rejectClaimedUpdate(client, updateContext, chat, messageKey, text, replyMarkup) {
+  if (updateContext && process.env.TELEGRAM_OUTBOX_WORKER_ENABLED === "true") {
+    const payload = { text };
+    if (replyMarkup) payload.extra = { reply_markup: replyMarkup };
+    await enqueueTelegramMessageInTransaction(client, {
+      botKey: updateContext.botKey,
+      updateId: updateContext.updateId,
+      messageKey,
+      chatId: chat,
+      payload
+    });
+    await client.query("COMMIT");
+    return true;
+  }
+  await client.query("ROLLBACK");
+  return false;
+}
 async function createContainerBattle(chat,name,callbackId,updateContext) {
   const p=db(); if(!p) throw new Error("DATABASE_URL не настроен");
   const pool=await p;
@@ -1093,9 +1110,9 @@ async function createContainerBattle(chat,name,callbackId,updateContext) {
     }
     await client.query("SELECT pg_advisory_xact_lock(834721905)");
     const active=await client.query("SELECT id FROM autonomous_container_battles WHERE status='open' ORDER BY created_at DESC LIMIT 1 FOR UPDATE");
-    if(active.rowCount){await client.query("ROLLBACK");return {ok:false,reason:"exists",battle:await getContainerBattle()};}
+    if(active.rowCount){const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"container-battle-create-rejected","⚠️ Уже есть открытая комната. Можно присоединиться к ней.",{inline_keyboard:[[{text:"📦 Открыть комнату",callback_data:"ag:battle"}]]});return {ok:false,reason:"exists",battle:outboxQueued?null:await getContainerBattle(),outboxQueued};}
     const profile=await client.query("SELECT state FROM autonomous_game_state WHERE chat_id=$1 FOR UPDATE",[String(chat)]);
-    if(!profile.rowCount){await client.query("ROLLBACK");return {ok:false,reason:"no_profile"};}
+    if(!profile.rowCount){const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"container-battle-no-profile","⚠️ Сначала открой игру командой /start.",{inline_keyboard:[[{text:"🏠 Открыть AUTOFLIP",callback_data:"ag:home"}]]});return {ok:false,reason:"no_profile",outboxQueued};}
     const state=profile.rows[0].state;
     state.processedCallbacks=Array.isArray(state.processedCallbacks)?state.processedCallbacks:[];
     if(callbackId && state.processedCallbacks.includes(String(callbackId))){
@@ -1104,7 +1121,7 @@ async function createContainerBattle(chat,name,callbackId,updateContext) {
     if(callbackId && !(await claimProcessedCallback(client,chat,callbackId))){
       await client.query("ROLLBACK");return {ok:false,reason:"duplicate"};
     }
-    if(Number(state.player?.balance||0)<100000){await client.query("ROLLBACK");return {ok:false,reason:"money"};}
+    if(Number(state.player?.balance||0)<100000){const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"container-battle-create-no-money","❌ Для создания комнаты нужно 100 000 ₽.",{inline_keyboard:[[{text:"🏦 Открыть банк",callback_data:"ag:finance"}]]});return {ok:false,reason:"money",outboxQueued};}
     state.player.balance-=100000;
     state.transactions=Array.isArray(state.transactions)?state.transactions:[];
     state.transactions.unshift({time:Date.now(),kind:"container_battle_entry",amount:-100000,balance:state.player.balance,description:"Взнос в контейнерную битву",profit:0});
@@ -1132,16 +1149,16 @@ async function joinContainerBattle(chat,name,battleId,updateContext) {
       if(!claimed){await client.query("ROLLBACK");return {ok:false,reason:"duplicate",duplicate:true};}
     }
     const r=await client.query("SELECT * FROM autonomous_container_battles WHERE id=$1 AND status='open' FOR UPDATE",[Number(battleId)]);
-    if(!r.rowCount){await client.query("ROLLBACK");return {ok:false,reason:"closed"};}
+    if(!r.rowCount){const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"container-battle-join-closed","⚠️ Эта битва уже закрыта.",{inline_keyboard:[[{text:"📦 Открыть битвы",callback_data:"ag:battle"}]]});return {ok:false,reason:"closed",outboxQueued};}
     const battle=r.rows[0], players=Array.isArray(battle.players)?battle.players:[];
-    if(players.some(x=>String(x.chatId)===String(chat))){await client.query("ROLLBACK");return {ok:false,reason:"joined",battle};}
-    if(players.length>=10){await client.query("ROLLBACK");return {ok:false,reason:"full"};}
+    if(players.some(x=>String(x.chatId)===String(chat))){const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"container-battle-already-joined","ℹ️ Ты уже участвуешь в этой битве.",battleKeyboard(battle,chat));return {ok:false,reason:"joined",battle:outboxQueued?null:battle,outboxQueued};}
+    if(players.length>=10){const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"container-battle-full","⚠️ В комнате уже максимальное число участников.",battleKeyboard(battle,chat));return {ok:false,reason:"full",outboxQueued};}
     const active=await client.query("SELECT id FROM autonomous_container_battles WHERE status='open' AND players @> $1::jsonb LIMIT 1",[JSON.stringify([{chatId:String(chat)}])]);
-    if(active.rowCount){await client.query("ROLLBACK");return {ok:false,reason:"other_room"};}
+    if(active.rowCount){const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"container-battle-other-room","⚠️ Ты уже состоишь в другой открытой комнате.",{inline_keyboard:[[{text:"📦 Моя битва",callback_data:"ag:battle_results"}]]});return {ok:false,reason:"other_room",outboxQueued};}
     const charge=await client.query("SELECT state FROM autonomous_game_state WHERE chat_id=$1 FOR UPDATE",[String(chat)]);
-    if(!charge.rowCount){await client.query("ROLLBACK");return {ok:false,reason:"no_profile"};}
+    if(!charge.rowCount){const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"container-battle-no-profile","⚠️ Сначала открой игру командой /start.",{inline_keyboard:[[{text:"🏠 Открыть AUTOFLIP",callback_data:"ag:home"}]]});return {ok:false,reason:"no_profile",outboxQueued};}
     const state=charge.rows[0].state;
-    if(Number(state.player?.balance||0)<Number(battle.entry_fee)){await client.query("ROLLBACK");return {ok:false,reason:"money"};}
+    if(Number(state.player?.balance||0)<Number(battle.entry_fee)){const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"container-battle-join-no-money","❌ Недостаточно средств для вступления. Нужно "+fmt(battle.entry_fee)+".",{inline_keyboard:[[{text:"🏦 Открыть банк",callback_data:"ag:finance"}]]});return {ok:false,reason:"money",outboxQueued};}
     state.player.balance-=Number(battle.entry_fee);
     state.transactions=Array.isArray(state.transactions)?state.transactions:[];
     state.transactions.unshift({time:Date.now(),kind:"container_battle_entry",amount:-Number(battle.entry_fee),balance:state.player.balance,description:"Взнос в контейнерную битву #"+battle.id,profit:0});
@@ -1169,14 +1186,14 @@ async function startContainerBattle(chat,battleId,updateContext) {
       if(!claimed){await client.query("ROLLBACK");return {ok:false,reason:"duplicate",duplicate:true};}
     }
     const r=await client.query("SELECT * FROM autonomous_container_battles WHERE id=$1 AND status='open' FOR UPDATE",[Number(battleId)]);
-    if(!r.rowCount){await client.query("ROLLBACK");return {ok:false,reason:"closed"};}
+    if(!r.rowCount){const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"container-battle-start-closed","⚠️ Эта битва уже закрыта.",{inline_keyboard:[[{text:"📦 Открыть битвы",callback_data:"ag:battle"}]]});return {ok:false,reason:"closed",outboxQueued};}
     const battle=r.rows[0], players=Array.isArray(battle.players)?battle.players:[];
-    if(String(battle.owner_chat_id)!==String(chat)){await client.query("ROLLBACK");return {ok:false,reason:"owner"};}
-    if(players.length<2){await client.query("ROLLBACK");return {ok:false,reason:"few"};}
+    if(String(battle.owner_chat_id)!==String(chat)){const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"container-battle-start-not-owner","⚠️ Начать битву может только её создатель.",battleKeyboard(battle,chat));return {ok:false,reason:"owner",outboxQueued};}
+    if(players.length<2){const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"container-battle-start-few-players","⚠️ Для начала битвы нужны минимум два участника.",battleKeyboard(battle,chat));return {ok:false,reason:"few",outboxQueued};}
     const playerIds=players.map(x=>String(x.chatId)).sort();
     const locked=await client.query("SELECT chat_id,state FROM autonomous_game_state WHERE chat_id=ANY($1::text[]) ORDER BY chat_id FOR UPDATE",[playerIds]);
     const states=new Map(locked.rows.map(x=>[String(x.chat_id),x.state]));
-    if(playerIds.some(id=>!states.has(id))){await client.query("ROLLBACK");return {ok:false,reason:"no_profile"};}
+    if(playerIds.some(id=>!states.has(id))){const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"container-battle-start-profile-missing","⚠️ Не удалось найти профиль одного из участников. Битва не запущена.",battleKeyboard(battle,chat));return {ok:false,reason:"no_profile",outboxQueued};}
     const poolMoney=players.length*Number(battle.entry_fee), payout=Math.floor(poolMoney*.9);
     const ranked=players.map(x=>({...x,score:Math.random()})).sort((a,b)=>b.score-a.score);
     const results=ranked.map((x,i)=>({...x,rank:i+1,reward:i===0?Math.floor(payout*(players.length===2?.65:.55)):i===1?Math.floor(payout*(players.length===2?.35:.30)):i===2?Math.floor(payout*.15):0}));
@@ -1267,9 +1284,9 @@ async function createStreetDuel(chat,name,carId,callbackId,updateContext){
     }
     await client.query("SELECT pg_advisory_xact_lock(834721906)");
     const active=await client.query("SELECT id FROM autonomous_street_duels WHERE status='open' ORDER BY created_at DESC LIMIT 1 FOR UPDATE");
-    if(active.rowCount){await client.query("ROLLBACK");return {ok:false,reason:"exists",duel:await getOpenStreetDuel()};}
+    if(active.rowCount){const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"street-duel-create-exists","⚠️ Уже есть открытый вызов. Дождись его завершения.",{inline_keyboard:[[{text:"🏁 Открыть уличные дуэли",callback_data:"ag:duel"}]]});return {ok:false,reason:"exists",duel:outboxQueued?null:await getOpenStreetDuel(),outboxQueued};}
     const pr=await client.query("SELECT state FROM autonomous_game_state WHERE chat_id=$1 FOR UPDATE",[String(chat)]);
-    if(!pr.rowCount){await client.query("ROLLBACK");return {ok:false,reason:"no_profile"};}
+    if(!pr.rowCount){const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"street-duel-no-profile","⚠️ Сначала открой игру командой /start.",{inline_keyboard:[[{text:"🏠 Открыть AUTOFLIP",callback_data:"ag:home"}]]});return {ok:false,reason:"no_profile",outboxQueued};}
     const state=pr.rows[0].state;ensureVehiclePlates(state);
     state.processedCallbacks=Array.isArray(state.processedCallbacks)?state.processedCallbacks:[];
     if(callbackId&&state.processedCallbacks.includes(String(callbackId))){
@@ -1279,8 +1296,8 @@ async function createStreetDuel(chat,name,carId,callbackId,updateContext){
       await client.query("ROLLBACK");return {ok:false,reason:"duplicate"};
     }
     const car=(state.garage||[]).find(x=>String(x.id)===String(carId));
-    if(!car){await client.query("ROLLBACK");return {ok:false,reason:"car"};}
-    if(Number(state.player?.balance||0)<STREET_DUEL_STAKE){await client.query("ROLLBACK");return {ok:false,reason:"money"};}
+    if(!car){const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"street-duel-create-no-car","⚠️ Эта машина уже не находится в гараже.",{inline_keyboard:[[{text:"🏠 Открыть гараж",callback_data:"ag:garage"}]]});return {ok:false,reason:"car",outboxQueued};}
+    if(Number(state.player?.balance||0)<STREET_DUEL_STAKE){const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"street-duel-create-no-money","❌ Для вызова нужно "+fmt(STREET_DUEL_STAKE)+".",{inline_keyboard:[[{text:"🏦 Открыть банк",callback_data:"ag:finance"}]]});return {ok:false,reason:"money",outboxQueued};}
     const power=streetDuelPower(car);
     if(callbackId){state.processedCallbacks.push(String(callbackId));state.processedCallbacks=state.processedCallbacks.slice(-100);}
     addTx(state,"street_duel_entry",-STREET_DUEL_STAKE,"Взнос в уличную дуэль");
@@ -1316,9 +1333,9 @@ async function cancelStreetDuel(chat,duelId,updateContext){
       if(!claimed){await client.query("ROLLBACK");return {ok:false,reason:"duplicate",duplicate:true};}
     }
     const dr=await client.query("SELECT * FROM autonomous_street_duels WHERE id=$1 AND status='open' FOR UPDATE",[Number(duelId)]);
-    if(!dr.rowCount){await client.query("ROLLBACK");return {ok:false,reason:"closed"};}
+    if(!dr.rowCount){const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"street-duel-cancel-or-join-closed","⚠️ Этот вызов уже закрыт.",{inline_keyboard:[[{text:"🏁 Открыть уличные дуэли",callback_data:"ag:duel"}]]});return {ok:false,reason:"closed",outboxQueued};}
     const duel=dr.rows[0];
-    if(String(duel.challenger_chat_id)!==String(chat)){await client.query("ROLLBACK");return {ok:false,reason:"owner"};}
+    if(String(duel.challenger_chat_id)!==String(chat)){const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"street-duel-cancel-not-owner","⚠️ Отменить вызов может только его создатель.",{inline_keyboard:[[{text:"🏁 Открыть уличные дуэли",callback_data:"ag:duel"}]]});return {ok:false,reason:"owner",outboxQueued};}
     const pr=await client.query("SELECT state FROM autonomous_game_state WHERE chat_id=$1 FOR UPDATE",[String(chat)]);
     if(!pr.rowCount){await client.query("ROLLBACK");return {ok:false,reason:"no_profile"};}
     const state=pr.rows[0].state;
@@ -1358,15 +1375,15 @@ async function joinStreetDuel(chat,name,duelId,updateContext){
     const dr=await client.query("SELECT * FROM autonomous_street_duels WHERE id=$1 AND status='open' FOR UPDATE",[Number(duelId)]);
     if(!dr.rowCount){await client.query("ROLLBACK");return {ok:false,reason:"closed"};}
     const duel=dr.rows[0];
-    if(String(duel.challenger_chat_id)===String(chat)){await client.query("ROLLBACK");return {ok:false,reason:"self"};}
+    if(String(duel.challenger_chat_id)===String(chat)){const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"street-duel-join-self","⚠️ Нельзя принять собственный вызов.",{inline_keyboard:[[{text:"🏁 Открыть уличные дуэли",callback_data:"ag:duel"}]]});return {ok:false,reason:"self",outboxQueued};}
     const ids=[String(duel.challenger_chat_id),String(chat)].sort();
     const pr=await client.query("SELECT chat_id,state FROM autonomous_game_state WHERE chat_id=ANY($1::text[]) ORDER BY chat_id FOR UPDATE",[ids]);
     const states=new Map(pr.rows.map(x=>[String(x.chat_id),x.state]));
     const challenger=states.get(String(duel.challenger_chat_id)),opponent=states.get(String(chat));
-    if(!challenger||!opponent){await client.query("ROLLBACK");return {ok:false,reason:"no_profile"};}
+    if(!challenger||!opponent){const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"street-duel-join-no-profile","⚠️ Не удалось найти профиль одного из игроков. Обнови игру и попробуй снова.",{inline_keyboard:[[{text:"🏁 Открыть уличные дуэли",callback_data:"ag:duel"}]]});return {ok:false,reason:"no_profile",outboxQueued};}
     ensureVehiclePlates(challenger);ensureVehiclePlates(opponent);
-    if(!Array.isArray(opponent.garage)||!opponent.garage.length){await client.query("ROLLBACK");return {ok:false,reason:"no_car"};}
-    if(Number(opponent.player?.balance||0)<Number(duel.stake)){await client.query("ROLLBACK");return {ok:false,reason:"money"};}
+    if(!Array.isArray(opponent.garage)||!opponent.garage.length){const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"street-duel-join-no-car","⚠️ В гараже нет автомобиля для гонки.",{inline_keyboard:[[{text:"🏠 Открыть гараж",callback_data:"ag:garage"}]]});return {ok:false,reason:"no_car",outboxQueued};}
+    if(Number(opponent.player?.balance||0)<Number(duel.stake)){const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"street-duel-join-no-money","❌ Недостаточно денег для ставки "+fmt(duel.stake)+".",{inline_keyboard:[[{text:"🏦 Открыть банк",callback_data:"ag:finance"}]]});return {ok:false,reason:"money",outboxQueued};}
     const opponentCar=opponent.garage.slice().sort((a,b)=>streetDuelPower(b)-streetDuelPower(a))[0];
     const opponentPower=streetDuelPower(opponentCar);
     addTx(opponent,"street_duel_entry",-Number(duel.stake),"Взнос в уличную дуэль №"+duel.id);
