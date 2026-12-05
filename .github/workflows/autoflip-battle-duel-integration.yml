@@ -26,6 +26,8 @@ on:
       - "relay/telegram-outbox-worker.js"
       - "relay/telegram-account-linking.js"
       - "relay/telegram-link-command.js"
+      - "relay/telegram-account-linking.test.js"
+      - "relay/telegram-link-command.test.js"
       - "relay/telegram-bot.js"
       - "relay/package.json"
       - ".github/workflows/autoflip-battle-duel-integration.yml"
