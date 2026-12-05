@@ -184,3 +184,23 @@ This section supersedes earlier historical notes above where they say that conta
 ### Current safety state
 
 The Worker and backend webhook remain opt-in scaffolding. They are not deployed; Telegram `setWebhook` has not been called; no Render environment variables were changed; the Outbox sender remains disabled in deployed environments; and PR #66 remains draft.
+
+## PostgreSQL integration results (2026-12-05)
+
+- Added a dedicated GitHub Actions workflow with a disposable PostgreSQL 18 service. It runs the existing autonomous economy integration suite and a new webhook battle/duel integration suite against a real PostgreSQL server; no Neon or production credentials are used by CI.
+- The first clean-database run exposed a bootstrap gap: `autonomous-game.init()` did not create `vehicle_plate_registry`, although state reconciliation queried it. Added idempotent table/column/index creation to `init()`.
+- After that fix, both suites passed:
+  - `Autonomous game economy idempotency and ledger integration: OK`
+  - `AUTOFLIP webhook battle/duel PostgreSQL integration: OK`
+- The webhook integration suite exercises create/join/start for container battles, create/join/cancel for street duels, duplicate update delivery (including concurrent duplicate joins/starts), virtual balance and ledger effects, and transactional Outbox messages. It verifies that the two-player result messages are persisted once per participant and that no direct fallback messages are sent on successful journaled paths.
+- Isolated Neon project `autoflip-test-db` was found with its default `test` branch archived. Created a separate QA branch `autoflip-battle-duel-qa` (`br-lively-night-badhti7q`) from that test branch, added the two delivery tables/indexes there, and verified their uniqueness/idempotency behavior with temporary QA rows that were deleted in the same SQL transaction. No production Neon project was accessed.
+- This is real PostgreSQL integration coverage in CI, but it is not yet a full deployment-level test through the Cloudflare Worker, Queue, Render service, and Telegram Bot API.
+
+### Current remaining blockers after integration tests
+
+1. Startup and account-linking commands (`/start`, `/game`, `/perekup`, `/help`, `/link`) still need a consistent update-journal and response-delivery design.
+2. Media/photo screens and some validation/business-rule error responses still use direct Telegram sends rather than a durable Outbox.
+3. The test Worker, Queue, and isolated Render backend have not been deployed/configured together. The Outbox sender remains disabled in deployed environments.
+4. The test Telegram webhook has not been registered; no live end-to-end Bot API delivery/retry test has been performed.
+5. Cloudflare free-tier usage limits must be confirmed in the account dashboard before provisioning.
+
