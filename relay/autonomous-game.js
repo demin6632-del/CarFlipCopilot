@@ -1116,10 +1116,10 @@ async function createContainerBattle(chat,name,callbackId,updateContext) {
     const state=profile.rows[0].state;
     state.processedCallbacks=Array.isArray(state.processedCallbacks)?state.processedCallbacks:[];
     if(callbackId && state.processedCallbacks.includes(String(callbackId))){
-      await client.query("ROLLBACK");return {ok:false,reason:"duplicate"};
+      const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"container-battle-callback-duplicate","↩️ Это действие уже было обработано.",{inline_keyboard:[[{text:"📦 Контейнерные битвы",callback_data:"ag:battle"}]]});return {ok:false,reason:"duplicate",outboxQueued};
     }
     if(callbackId && !(await claimProcessedCallback(client,chat,callbackId))){
-      await client.query("ROLLBACK");return {ok:false,reason:"duplicate"};
+      const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"container-battle-callback-duplicate","↩️ Это действие уже было обработано.",{inline_keyboard:[[{text:"📦 Контейнерные битвы",callback_data:"ag:battle"}]]});return {ok:false,reason:"duplicate",outboxQueued};
     }
     if(Number(state.player?.balance||0)<100000){const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"container-battle-create-no-money","❌ Для создания комнаты нужно 100 000 ₽.",{inline_keyboard:[[{text:"🏦 Открыть банк",callback_data:"ag:finance"}]]});return {ok:false,reason:"money",outboxQueued};}
     state.player.balance-=100000;
@@ -1290,10 +1290,10 @@ async function createStreetDuel(chat,name,carId,callbackId,updateContext){
     const state=pr.rows[0].state;ensureVehiclePlates(state);
     state.processedCallbacks=Array.isArray(state.processedCallbacks)?state.processedCallbacks:[];
     if(callbackId&&state.processedCallbacks.includes(String(callbackId))){
-      await client.query("ROLLBACK");return {ok:false,reason:"duplicate"};
+      const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"street-duel-callback-duplicate","↩️ Этот вызов уже был обработан.",{inline_keyboard:[[{text:"🏁 Открыть уличные дуэли",callback_data:"ag:duel"}]]});return {ok:false,reason:"duplicate",outboxQueued};
     }
     if(callbackId && !(await claimProcessedCallback(client,chat,callbackId))){
-      await client.query("ROLLBACK");return {ok:false,reason:"duplicate"};
+      const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"street-duel-callback-duplicate","↩️ Этот вызов уже был обработан.",{inline_keyboard:[[{text:"🏁 Открыть уличные дуэли",callback_data:"ag:duel"}]]});return {ok:false,reason:"duplicate",outboxQueued};
     }
     const car=(state.garage||[]).find(x=>String(x.id)===String(carId));
     if(!car){const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"street-duel-create-no-car","⚠️ Эта машина уже не находится в гараже.",{inline_keyboard:[[{text:"🏠 Открыть гараж",callback_data:"ag:garage"}]]});return {ok:false,reason:"car",outboxQueued};}
