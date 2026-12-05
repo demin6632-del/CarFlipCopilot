@@ -9,6 +9,8 @@ process.env.DATABASE_SSL = "false";
 process.env.TELEGRAM_OUTBOX_WORKER_ENABLED = "true";
 
 const game = require("./autonomous-game");
+const { issueTelegramLinkChallenge } = require("./telegram-account-linking");
+const { handleTelegramLinkCommand } = require("./telegram-link-command");
 const pool = new Pool({ connectionString: process.env.DATABASE_URL, ssl: false });
 const botKey = "autoflip-webhook-integration";
 const suffix = String(Date.now());
@@ -233,6 +235,58 @@ async function run() {
     );
     assert.equal(helpProfile.rowCount, 0);
 
+    // /link redeems the challenge and persists its success message in the same transaction.
+    const linkedUserId = "910000000000001";
+    const linkChallenge = await issueTelegramLinkChallenge(pool, linkedUserId);
+    const linkUpdate = 810000010;
+    const linkMessage = {
+      chat: { id: linkedUserId, type: "private" },
+      from: { id: linkedUserId },
+      text: "/link " + linkChallenge.code
+    };
+    const linkOptions = {
+      pool,
+      send,
+      updateContext: context(linkUpdate),
+      enqueueUpdateMessages: game.enqueueUpdateMessages
+    };
+    await handleTelegramLinkCommand(linkMessage, linkOptions);
+    const accountLink = await pool.query(
+      "SELECT telegram_user_id,private_chat_id FROM autonomous_telegram_account_links WHERE telegram_user_id=$1",
+      [linkedUserId]
+    );
+    assert.equal(accountLink.rowCount, 1);
+    assert.equal(accountLink.rows[0].private_chat_id, linkedUserId);
+    const linkOutbox = await outboxFor(linkUpdate);
+    assert.equal(linkOutbox.rowCount, 1);
+    assert.match(linkOutbox.rows[0].payload.text, /успешно привязан/);
+    await handleTelegramLinkCommand(linkMessage, linkOptions);
+    assert.equal((await outboxFor(linkUpdate)).rowCount, 1);
+    assert.equal(
+      (await pool.query(
+        "SELECT COUNT(*)::integer AS n FROM autonomous_telegram_account_links WHERE telegram_user_id=$1",
+        [linkedUserId]
+      )).rows[0].n,
+      1
+    );
+
+    // Invalid link codes also receive a durable response without creating a mapping.
+    const invalidLinkUserId = "910000000000002";
+    const invalidLinkUpdate = 810000011;
+    await handleTelegramLinkCommand({
+      chat: { id: invalidLinkUserId, type: "private" },
+      from: { id: invalidLinkUserId },
+      text: "/link NOT-A-REAL-CODE"
+    }, {
+      pool,
+      send,
+      updateContext: context(invalidLinkUpdate),
+      enqueueUpdateMessages: game.enqueueUpdateMessages
+    });
+    const invalidLinkOutbox = await outboxFor(invalidLinkUpdate);
+    assert.equal(invalidLinkOutbox.rowCount, 1);
+    assert.match(invalidLinkOutbox.rows[0].payload.text, /Код недействителен/);
+
     // Every successful journaled operation has a durable Outbox entry; no direct fallback was sent.
     assert.equal(sent.length, 0);
     const missingOutbox = await pool.query(
@@ -243,7 +297,7 @@ async function run() {
        WHERE j.bot_key=$1 AND j.update_id=ANY($2::bigint[])
        GROUP BY j.update_id
        HAVING COUNT(o.id)=0`,
-      [botKey, [createUpdate, joinUpdate, startUpdate, duelCreateUpdate, duelJoinUpdate, cancelCreateUpdate, cancelUpdate, startupUpdate, helpUpdate]]
+      [botKey, [createUpdate, joinUpdate, startUpdate, duelCreateUpdate, duelJoinUpdate, cancelCreateUpdate, cancelUpdate, startupUpdate, helpUpdate, linkUpdate, invalidLinkUpdate]]
     );
     assert.equal(missingOutbox.rowCount, 0);
 
