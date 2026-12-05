@@ -2237,7 +2237,7 @@ async function handleCallback(chat,data,firstName,sendFn,answerFn,callbackId,upd
     await screen(sendFn,chat,state,result.ok?streetDuelText(result.duel,chat):"⚠️ "+(messages[result.reason]||"Не удалось принять вызов."),streetDuelKeyboard(duel,chat,state));return true;
   }
   if(action==="battle"||action==="battle_results"){
-    return renderWithUpdateOutbox(chat,updateContext,send=>Promise.resolve().then(async()=>{
+    return renderWithUpdateOutbox(chat,updateContext,sendFn,send=>Promise.resolve().then(async()=>{
       const battle=action==="battle_results"?await containerBattleForPlayer(chat):await getContainerBattle();
       return send(chat,battleText(battle,chat),{reply_markup:battleKeyboard(battle,chat)});
     }),"container-battle-screen");
