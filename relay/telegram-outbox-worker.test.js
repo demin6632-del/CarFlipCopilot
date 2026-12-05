@@ -20,7 +20,7 @@ function fakePool(rows) {
   };
 }
 
-test("normalizes only supported Telegram text payloads", () => {
+test("normalizes supported Telegram text and photo payloads", () => {
   assert.deepEqual(normalizeOutboxPayload({ text: "Hello" }), { text: "Hello", extra: {} });
   assert.deepEqual(normalizeOutboxPayload({
     text: "Hi", extra: { disable_notification: true }
@@ -60,6 +60,18 @@ test("delivers claimed messages and marks them sent", async () => {
   assert.deepEqual(result, { claimed: 1, sent: 1, failed: 0 });
   assert.deepEqual(sent, [["100", "Всё готово", { disable_notification: true }]]);
   assert.match(pool.calls.at(-1).sql, /status='sent'/);
+});
+
+test("delivers HTTPS photo payloads to the Telegram adapter", async () => {
+  const extra = { photo_url: "https://images.example.test/car.jpg", reply_markup: { inline_keyboard: [] } };
+  const pool = fakePool([{ id: 8, chat_id: "800", payload: { text: "🚘 Фото автомобиля", extra }, attempts: 1 }]);
+  const sent = [];
+  const result = await deliverOutboxBatch({
+    pool, botKey: "test-bot",
+    sendTelegram: async (...args) => sent.push(args)
+  });
+  assert.deepEqual(result, { claimed: 1, sent: 1, failed: 0 });
+  assert.deepEqual(sent, [["800", "🚘 Фото автомобиля", extra]]);
 });
 
 test("schedules retry after Telegram send failure", async () => {
