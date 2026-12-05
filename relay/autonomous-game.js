@@ -142,6 +142,29 @@ async function init() {
       processed_at timestamptz NOT NULL DEFAULT now(),
       PRIMARY KEY(chat_id, callback_id)
     );
+    CREATE TABLE IF NOT EXISTS vehicle_plate_registry (
+      plate text PRIMARY KEY,
+      plate_key text,
+      vehicle_uid uuid,
+      owner_chat_id text,
+      issued_at timestamptz NOT NULL DEFAULT now(),
+      retired_at timestamptz,
+      source text NOT NULL DEFAULT 'application',
+      CONSTRAINT vehicle_plate_registry_plate_not_blank CHECK (length(btrim(plate)) > 0),
+      CONSTRAINT vehicle_plate_registry_retirement_after_issue CHECK (retired_at IS NULL OR retired_at >= issued_at)
+    );
+    ALTER TABLE vehicle_plate_registry ADD COLUMN IF NOT EXISTS plate_key text;
+    ALTER TABLE vehicle_plate_registry ADD COLUMN IF NOT EXISTS vehicle_uid uuid;
+    ALTER TABLE vehicle_plate_registry ADD COLUMN IF NOT EXISTS owner_chat_id text;
+    ALTER TABLE vehicle_plate_registry ADD COLUMN IF NOT EXISTS issued_at timestamptz NOT NULL DEFAULT now();
+    ALTER TABLE vehicle_plate_registry ADD COLUMN IF NOT EXISTS retired_at timestamptz;
+    ALTER TABLE vehicle_plate_registry ADD COLUMN IF NOT EXISTS source text NOT NULL DEFAULT 'application';
+    CREATE UNIQUE INDEX IF NOT EXISTS vehicle_plate_registry_plate_key_uidx
+      ON vehicle_plate_registry(plate_key);
+    CREATE UNIQUE INDEX IF NOT EXISTS vehicle_plate_registry_vehicle_uid_key
+      ON vehicle_plate_registry(vehicle_uid);
+    CREATE INDEX IF NOT EXISTS vehicle_plate_registry_active_owner_idx
+      ON vehicle_plate_registry(owner_chat_id) WHERE retired_at IS NULL;
     CREATE INDEX IF NOT EXISTS autonomous_processed_callbacks_time_idx
       ON autonomous_processed_callbacks(processed_at);
     CREATE INDEX IF NOT EXISTS autonomous_economy_ledger_chat_time_idx
