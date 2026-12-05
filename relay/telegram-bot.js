@@ -269,7 +269,18 @@ async function handleMessage(m, updateContext){
   const command=text.split(/\s/,1)[0].split("@")[0].toLowerCase();
   const controlActions={"🚗 Рынок":"market","🌐 Общий рынок":"pmarket","🚘 Мои объявления":"pmarket_mine","🏠 Гараж":"garage","📅 Сегодня":"day","📋 Контракты":"contracts","🔢 Номера":"plates","📊 Статистика":"stats","🏦 Банк":"finance","🏆 Рейтинг игроков":"leaderboard","📦 Контейнеры":"containers","⚔️ Сражения":"battle","🏁 Уличные дуэли":"duel","🏆 Чемпионат":"championship","🏠 Главное меню":"home","⬅️ В меню":"home"};
   if(controlActions[text]) return autonomousGame.handleCallback(chat,"ag:"+controlActions[text],m.from?.first_name||"Перекуп",(c,t,extra)=>send(c,t,extra),()=>Promise.resolve(),undefined,updateContext);
-  if(command==="/help") return send(chat,"🧭 AUTOFLIP — ПОМОЩЬ\n\n/start — начать\n/game — открыть игру\n/perekup — открыть игру\n/link КОД — привязать профиль\n/help — эта помощь\n\nИспользуй кнопки внутри игры.",{reply_markup:{inline_keyboard:[[{text:"🎮 Открыть AUTOFLIP",callback_data:"ag:home"}]]}});
+  if(command==="/help") {
+    const helpText="🧭 AUTOFLIP — ПОМОЩЬ\\n\\n/start — начать\\n/game — открыть игру\\n/perekup — открыть игру\\n/link КОД — привязать профиль\\n/help — эта помощь\\n\\nИспользуй кнопки внутри игры.";
+    const helpMarkup={inline_keyboard:[[{text:"🎮 Открыть AUTOFLIP",callback_data:"ag:home"}]]};
+    if(updateContext && process.env.TELEGRAM_OUTBOX_WORKER_ENABLED==="true"){
+      const delivery=await autonomousGame.enqueueUpdateMessages(chat,updateContext,[{
+        messageKey:"help-response",
+        payload:{text:helpText,extra:{reply_markup:helpMarkup}}
+      }]);
+      if(delivery.queued || delivery.duplicate) return true;
+    }
+    return send(chat,helpText,{reply_markup:helpMarkup});
+  }
   if(command==="/link"){
     const poolPromise=pollStateDb();
     if(!poolPromise){
@@ -283,8 +294,29 @@ async function handleMessage(m, updateContext){
     });
   }
   if(command==="/start"||command==="/game"||command==="/perekup"){
-    await tg("sendMessage",{chat_id:chat,text:"🎮 КНОПКИ УПРАВЛЕНИЯ AUTOFLIP\nВыбирай раздел кнопками внизу. Вводить команды вручную не нужно.",reply_markup:{inline_keyboard:[[{text:"🎮 Открыть AUTOFLIP",web_app:{url:"https://autoflip-web-api-test.onrender.com/app"}}]],keyboard:[[{text:"🎮 Открыть AUTOFLIP",web_app:{url:"https://autoflip-web-api-test.onrender.com/app"}}],[{text:"🚗 Рынок"},{text:"🌐 Общий рынок"}],[{text:"🚘 Мои объявления"}],[{text:"🏠 Гараж"}],[{text:"📅 Сегодня"},{text:"📋 Контракты"}],[{text:"🔢 Номера"},{text:"📊 Статистика"}],[{text:"🏦 Банк"},{text:"🏆 Рейтинг игроков"}],[{text:"📦 Контейнеры"}],[{text:"⚔️ Сражения"}],[{text:"🏁 Уличные дуэли"}],[{text:"🏆 Чемпионат"}],[{text:"🏠 Главное меню"}]],resize_keyboard:true,is_persistent:true}});
-    return autonomousGame.handleText(chat,"/perekup",m.from?.first_name||"Перекуп",(c,t,extra)=>send(c,t,extra),updateContext);
+    const replyKeyboard={
+      keyboard:[
+        [{text:"🎮 Открыть AUTOFLIP",web_app:{url:"https://autoflip-web-api-test.onrender.com/app"}}],
+        [{text:"🚗 Рынок"},{text:"🌐 Общий рынок"}],
+        [{text:"🚘 Мои объявления"}],
+        [{text:"🏠 Гараж"}],
+        [{text:"📅 Сегодня"},{text:"📋 Контракты"}],
+        [{text:"🔢 Номера"},{text:"📊 Статистика"}],
+        [{text:"🏦 Банк"},{text:"🏆 Рейтинг игроков"}],
+        [{text:"📦 Контейнеры"}],
+        [{text:"⚔️ Сражения"}],
+        [{text:"🏁 Уличные дуэли"}],
+        [{text:"🏆 Чемпионат"}],
+        [{text:"🏠 Главное меню"}]
+      ],
+      resize_keyboard:true,
+      is_persistent:true
+    };
+    return autonomousGame.open(
+      chat,m.from?.first_name||"Перекуп",
+      (c,t,extra)=>send(c,t,extra),
+      updateContext,replyKeyboard
+    );
   }
   return autonomousGame.handleText(chat,text,m.from?.first_name||"Перекуп",(c,t,extra)=>send(c,t,extra),updateContext);
 }
