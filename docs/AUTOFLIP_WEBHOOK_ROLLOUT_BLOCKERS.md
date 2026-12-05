@@ -204,3 +204,19 @@ The Worker and backend webhook remain opt-in scaffolding. They are not deployed;
 4. The test Telegram webhook has not been registered; no live end-to-end Bot API delivery/retry test has been performed.
 5. Cloudflare free-tier usage limits must be confirmed in the account dashboard before provisioning.
 
+## Startup command Outbox migration (2026-12-05)
+
+- `/start`, `/game`, and `/perekup` now use the transactional game-state path and queue the persistent reply keyboard plus game home screen in the same journal/Outbox transaction.
+- `/help` now uses a journal-only transaction (it does not create a player profile) and stores its response in the Outbox.
+- The startup integration test verifies the two-message reply keyboard/home screen delivery and confirms duplicate `/help` updates do not enqueue a second response.
+- Webhook intake now requires `TELEGRAM_OUTBOX_WORKER_ENABLED=true` and also refuses requests until the Outbox sender has actually started. This prevents acknowledging webhook updates while no delivery worker is available.
+- The PostgreSQL 18 integration workflow passed again after the startup/help test additions. The Relay Telegram Bot Check is being re-run for the latest dispatcher changes.
+
+### Updated remaining rollout blockers
+
+1. `/link` still has a separate account-link database side effect and direct response path; it needs the same journal/Outbox transaction boundary.
+2. Media/photo screens remain outside the text-only Outbox.
+3. Some validation and business-rule failure replies still use direct Telegram sends after rollback.
+4. The Worker, Queue, and isolated Render backend have not been deployed/configured together. No live test-bot webhook has been registered.
+5. Cloudflare free-tier usage limits must be confirmed before provisioning.
+
