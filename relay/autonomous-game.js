@@ -1109,31 +1109,37 @@ async function joinContainerBattle(chat,name,battleId,updateContext) {
     const upd=await client.query("UPDATE autonomous_container_battles SET players=$2::jsonb WHERE id=$1 RETURNING id,status,owner_chat_id,entry_fee,players,results,created_at",[battle.id,JSON.stringify(players)]);
     if(updateContext) await enqueueTelegramMessageInTransaction(client,{
       botKey:updateContext.botKey,updateId:updateContext.updateId,messageKey:"container-battle-joined:"+String(battle.id),chatId:chat,
-      payload:{text:"⚔️ Ты вступил в битву №"+battle.id+". Взнос "+fmt(battle.entry_fee)+" ₽ списан.",extra:{reply_markup:battleKeyboard(upd.rows[0],chat)}}
+      payload:{text:"⚔️ Ты вступил в битву №"+battle.id+". Взнос "+fmt(battle.entry_fee)+" списан.",extra:{reply_markup:battleKeyboard(upd.rows[0],chat)}}
     });
     await client.query("COMMIT");return {ok:true,battle:upd.rows[0],outboxQueued:Boolean(updateContext)};
   }catch(e){await client.query("ROLLBACK").catch(()=>{});throw e;}finally{client.release();}
 }
-async function startContainerBattle(chat,battleId) {
+async function startContainerBattle(chat,battleId,updateContext) {
   const p=db(); if(!p) throw new Error("DATABASE_URL не настроен");
   const pool=await p;
   const client=await pool.connect();
   try{
     await client.query("BEGIN");
+    if(updateContext){
+      const claimed=await claimUpdateInTransaction(client,{botKey:updateContext.botKey,updateId:updateContext.updateId,chatId:chat,updateKind:updateContext.updateKind||"callback_query"});
+      if(!claimed){await client.query("ROLLBACK");return {ok:false,reason:"duplicate",duplicate:true};}
+    }
     const r=await client.query("SELECT * FROM autonomous_container_battles WHERE id=$1 AND status='open' FOR UPDATE",[Number(battleId)]);
     if(!r.rowCount){await client.query("ROLLBACK");return {ok:false,reason:"closed"};}
     const battle=r.rows[0], players=Array.isArray(battle.players)?battle.players:[];
     if(String(battle.owner_chat_id)!==String(chat)){await client.query("ROLLBACK");return {ok:false,reason:"owner"};}
     if(players.length<2){await client.query("ROLLBACK");return {ok:false,reason:"few"};}
+    const playerIds=players.map(x=>String(x.chatId)).sort();
+    const locked=await client.query("SELECT chat_id,state FROM autonomous_game_state WHERE chat_id=ANY($1::text[]) ORDER BY chat_id FOR UPDATE",[playerIds]);
+    const states=new Map(locked.rows.map(x=>[String(x.chat_id),x.state]));
+    if(playerIds.some(id=>!states.has(id))){await client.query("ROLLBACK");return {ok:false,reason:"no_profile"};}
     const poolMoney=players.length*Number(battle.entry_fee), payout=Math.floor(poolMoney*.9);
     const ranked=players.map(x=>({...x,score:Math.random()})).sort((a,b)=>b.score-a.score);
     const results=ranked.map((x,i)=>({...x,rank:i+1,reward:i===0?Math.floor(payout*(players.length===2?.65:.55)):i===1?Math.floor(payout*(players.length===2?.35:.30)):i===2?Math.floor(payout*.15):0}));
     let paid=0;
     for(const result of results){
       if(!result.reward)continue;
-      const stateRow=await client.query("SELECT state FROM autonomous_game_state WHERE chat_id=$1 FOR UPDATE",[String(result.chatId)]);
-      if(!stateRow.rowCount)continue;
-      const state=stateRow.rows[0].state;
+      const state=states.get(String(result.chatId));
       state.player.balance=Number(state.player.balance||0)+result.reward;
       state.transactions=Array.isArray(state.transactions)?state.transactions:[];
       state.transactions.unshift({time:Date.now(),kind:"container_battle_prize",amount:result.reward,balance:state.player.balance,description:"Награда за "+result.rank+" место в битве #"+battle.id,profit:0});
@@ -1144,7 +1150,20 @@ async function startContainerBattle(chat,battleId) {
       paid+=result.reward;
     }
     const upd=await client.query("UPDATE autonomous_container_battles SET status='finished',results=$2::jsonb,finished_at=now() WHERE id=$1 RETURNING id,status,owner_chat_id,entry_fee,players,results,created_at,finished_at",[battle.id,JSON.stringify(results)]);
-    await client.query("COMMIT");return {ok:true,battle:upd.rows[0],paid};
+    if(updateContext){
+      const standings=results.slice().sort((a,b)=>a.rank-b.rank).map(x=>x.rank+". "+x.name+" — "+fmt(x.reward)).join("\\n");
+      const keyboard=battleKeyboard(upd.rows[0],chat);
+      for(const result of results){
+        const own="Твоё место: "+result.rank+" из "+results.length+". Награда: "+fmt(result.reward)+".";
+        await enqueueTelegramMessageInTransaction(client,{
+          botKey:updateContext.botKey,updateId:updateContext.updateId,
+          messageKey:"container-battle-result:"+String(battle.id)+":"+String(result.chatId),
+          chatId:result.chatId,
+          payload:{text:"🏁 БИТВА №"+battle.id+" ЗАВЕРШЕНА\\n"+own+"\\n\\nИТОГИ\\n"+standings+"\\n\\nНаграды уже учтены в игровом балансе.",extra:{reply_markup:battleKeyboard(upd.rows[0],result.chatId)}}
+        });
+      }
+    }
+    await client.query("COMMIT");return {ok:true,battle:upd.rows[0],paid,outboxQueued:Boolean(updateContext)};
   }catch(e){await client.query("ROLLBACK").catch(()=>{});throw e;}finally{client.release();}
 }
 
@@ -2071,9 +2090,10 @@ async function handleCallback(chat,data,firstName,sendFn,answerFn,callbackId,upd
     return true;
   }
   if(action==="battle_start"){
-    const result=await startContainerBattle(chat,id);
+    const result=await startContainerBattle(chat,id,updateContext);
+    if(result.outboxQueued||(updateContext&&result.duplicate))return true;
     if(!result.ok){
-      const msg={closed:"Комната уже закрыта.",owner:"Начать битву может только создатель комнаты.",few:"Нужно минимум 2 участника."};
+      const msg={closed:"Комната уже закрыта.",owner:"Начать битву может только создатель комнаты.",few:"Нужно минимум 2 участника.",no_profile:"Не удалось найти профиль одного из участников."};
       const battle=await getContainerBattle();
       await sendFn(chat,"⚠️ "+(msg[result.reason]||"Не удалось начать битву."),{reply_markup:battleKeyboard(battle,chat)});
       return true;
