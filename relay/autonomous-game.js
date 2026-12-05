@@ -2715,10 +2715,45 @@ async function handleCallback(chat,data,firstName,sendFn,answerFn,callbackId,upd
     return {text:mainText(state),markup:menu()};
   }, callbackId, updateContext, ({ state, result }) => {
     const body = String(result?.text || "");
-    if (!body.trim() || carPhotoEntriesFromText(body).length > 0 || carPhotoFromState(state, body)) return [];
+    if (!body.trim()) return [];
+    const markup = result.markup || menu();
+    const photoEntries = carPhotoEntriesFromText(body);
+    if (photoEntries.length > 1) {
+      const messages = photoEntries.map((item, index) => ({
+        messageKey: "game-callback-photo-" + (index + 1),
+        payload: {
+          text: "🚘 " + item.car.name + " · " + item.car.year,
+          extra: { photo_url: item.url }
+        }
+      }));
+      messages.push({
+        messageKey: "game-callback-screen-text",
+        payload: { text: body, extra: { reply_markup: markup } }
+      });
+      return messages;
+    }
+    const photo = photoEntries[0]?.url || carPhotoFromState(state, body);
+    if (photo) {
+      if (body.length <= 1024) {
+        return [{
+          messageKey: "game-callback-screen-photo",
+          payload: { text: body, extra: { photo_url: photo, reply_markup: markup } }
+        }];
+      }
+      return [
+        {
+          messageKey: "game-callback-photo",
+          payload: { text: "🚘 Фото автомобиля", extra: { photo_url: photo } }
+        },
+        {
+          messageKey: "game-callback-screen-text",
+          payload: { text: body, extra: { reply_markup: markup } }
+        }
+      ];
+    }
     return [{
       messageKey: "game-callback-screen",
-      payload: { text: body, extra: { reply_markup: result.markup || menu() } }
+      payload: { text: body, extra: { reply_markup: markup } }
     }];
   });
   if(run.result?.duplicate) {
