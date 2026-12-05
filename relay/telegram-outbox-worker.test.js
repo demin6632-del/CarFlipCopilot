@@ -29,6 +29,20 @@ test("normalizes only supported Telegram text payloads", () => {
   assert.throws(() => normalizeOutboxPayload({ text: "x", extra: { chat_id: 1 } }), /Unsupported/);
 });
 
+test("accepts HTTPS car photos and rejects unsafe photo URLs", () => {
+  const payload = {
+    text: "🚘 Lada Vesta",
+    extra: { photo_url: "https://images.example.test/vesta.jpg", disable_notification: true }
+  };
+  assert.deepEqual(normalizeOutboxPayload(payload), payload);
+  assert.throws(() => normalizeOutboxPayload({
+    text: "Car", extra: { photo_url: "http://images.example.test/vesta.jpg" }
+  }), /HTTPS/);
+  assert.throws(() => normalizeOutboxPayload({
+    text: "Car", extra: { photo_url: "not-a-url" }
+  }), /valid HTTPS/);
+});
+
 test("uses capped exponential retry delay", () => {
   assert.equal(retryDelaySeconds(1), 15);
   assert.equal(retryDelaySeconds(2), 30);
