@@ -1583,9 +1583,74 @@ async function screen(sendFn,chat,state,text,markup) {
   return send(sendFn,chat,body,keyboard);
 }
 
-async function open(chat, firstName, sendFn) {
-  const state=await load(chat,firstName);
-  return screen(sendFn,chat,state,mainText(state),menu());
+async function enqueueUpdateMessages(chat, updateContext, messages) {
+  if (!updateContext || process.env.TELEGRAM_OUTBOX_WORKER_ENABLED !== "true") {
+    return { queued: false, duplicate: false };
+  }
+  if (!Array.isArray(messages)) throw new TypeError("messages must be an array");
+  const p = db();
+  if (!p) throw new Error("DATABASE_URL не настроен");
+  const pool = await p;
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const claimed = await claimUpdateInTransaction(client, {
+      botKey: updateContext.botKey,
+      updateId: updateContext.updateId,
+      chatId: chat,
+      updateKind: updateContext.updateKind || "message"
+    });
+    if (!claimed) {
+      await client.query("ROLLBACK");
+      return { queued: false, duplicate: true };
+    }
+    for (let i = 0; i < messages.length; i++) {
+      const message = messages[i];
+      await enqueueTelegramMessageInTransaction(client, {
+        botKey: updateContext.botKey,
+        updateId: updateContext.updateId,
+        messageKey: message.messageKey || `result-${i}`,
+        chatId: message.chatId == null ? chat : message.chatId,
+        payload: message.payload
+      });
+    }
+    await client.query("COMMIT");
+    return { queued: messages.length > 0, duplicate: false };
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+async function open(chat, firstName, sendFn, updateContext, replyKeyboard) {
+  const keyboardText = "🎮 КНОПКИ УПРАВЛЕНИЯ AUTOFLIP\\nВыбирай раздел кнопками внизу. Вводить команды вручную не нужно.";
+  if (updateContext && process.env.TELEGRAM_OUTBOX_WORKER_ENABLED === "true") {
+    const run = await withState(chat, firstName, state => ({
+      text: mainText(state),
+      markup: menu()
+    }), undefined, updateContext, ({ result }) => {
+      const messages = [];
+      if (replyKeyboard) {
+        messages.push({
+          messageKey: "start-reply-keyboard",
+          payload: { text: keyboardText, extra: { reply_markup: replyKeyboard } }
+        });
+      }
+      messages.push({
+        messageKey: "game-home-screen",
+        payload: { text: result.text, extra: { reply_markup: result.markup } }
+      });
+      return messages;
+    });
+    if (run.result?.duplicate || run.outboxQueued) return true;
+    if (replyKeyboard) await sendFn(chat, keyboardText, { reply_markup: replyKeyboard });
+    return screen(sendFn, chat, run.state, run.result.text, run.result.markup);
+  }
+  const state = await load(chat, firstName);
+  if (replyKeyboard) await sendFn(chat, keyboardText, { reply_markup: replyKeyboard });
+  return screen(sendFn, chat, state, mainText(state), menu());
 }
 
 async function leaderboardText(chat) {
@@ -1830,7 +1895,7 @@ async function handleText(chat,text,firstName,sendFn,updateContext) {
     }
     return false;
   }
-  await open(chat,firstName,sendFn);
+  await open(chat,firstName,sendFn,updateContext);
   return true;
 }
 
@@ -2130,7 +2195,7 @@ async function handleCallback(chat,data,firstName,sendFn,answerFn,callbackId,upd
   }
 
   try { await answerFn?.(); } catch {}
-  if(action==="home"){await open(chat,firstName,sendFn);return true;}
+  if(action==="home"){await open(chat,firstName,sendFn,updateContext);return true;}
   if(action==="championship"){
     try {
       const text=await streetDuelChampionshipText(chat);
@@ -2645,4 +2710,4 @@ async function handleCallback(chat,data,firstName,sendFn,answerFn,callbackId,upd
   return true;
 }
 
-module.exports={init,load,save,open,handleText,handleCallback,leaderboardText,isMarketplaceListingActionBlocked,parseMarketplacePrice,CATALOG,CAR_PHOTOS,BUYER_TYPES,newState,refreshMarket,createListing,createUniqueVehiclePlate,ensureVehiclePlates,addTx,scoreListing,bestDeal,recommendation,addProgress,updateContracts,buyerOffer,buyerOfferDetails,buyerProfile,negotiation,dealRisk,runDiagnostic,vehicleCost,purchaseListing,repairVehicle,prepareVehicle,buyPlate,sellPlate,acceptPendingSale,parsePurchaseOfferInput,negotiatePurchase,streetDuelPower,STREET_DUEL_STAKE};
+module.exports={init,load,save,open,enqueueUpdateMessages,handleText,handleCallback,leaderboardText,isMarketplaceListingActionBlocked,parseMarketplacePrice,CATALOG,CAR_PHOTOS,BUYER_TYPES,newState,refreshMarket,createListing,createUniqueVehiclePlate,ensureVehiclePlates,addTx,scoreListing,bestDeal,recommendation,addProgress,updateContracts,buyerOffer,buyerOfferDetails,buyerProfile,negotiation,dealRisk,runDiagnostic,vehicleCost,purchaseListing,repairVehicle,prepareVehicle,buyPlate,sellPlate,acceptPendingSale,parsePurchaseOfferInput,negotiatePurchase,streetDuelPower,STREET_DUEL_STAKE};
