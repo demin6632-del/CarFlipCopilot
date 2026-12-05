@@ -1,0 +1,62 @@
+name: AUTOFLIP PostgreSQL battle and duel integration
+
+on:
+  pull_request:
+    paths:
+      - "relay/autonomous-game.js"
+      - "relay/autonomous-game-economy.integration.test.js"
+      - "relay/autonomous-game-webhook.integration.test.js"
+      - "relay/telegram-update-store.js"
+      - "relay/telegram-outbox-worker.js"
+      - "relay/package.json"
+      - ".github/workflows/autoflip-battle-duel-integration.yml"
+  push:
+    branches:
+      - "feature/autoflip-cloudflare-webhook"
+    paths:
+      - "relay/autonomous-game.js"
+      - "relay/autonomous-game-economy.integration.test.js"
+      - "relay/autonomous-game-webhook.integration.test.js"
+      - "relay/telegram-update-store.js"
+      - "relay/telegram-outbox-worker.js"
+      - "relay/package.json"
+      - ".github/workflows/autoflip-battle-duel-integration.yml"
+
+jobs:
+  postgres-integration:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_DB: autoflip_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d autoflip_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/autoflip_test
+      DATABASE_SSL: "false"
+      TELEGRAM_OUTBOX_WORKER_ENABLED: "true"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install only the PostgreSQL driver needed by these tests
+        run: npm install --prefix /tmp/autoflip-pg --no-save --no-audit --no-fund pg@8.16.3
+      - name: Run existing autonomous economy integration suite
+        working-directory: relay
+        env:
+          NODE_PATH: /tmp/autoflip-pg/node_modules
+        run: npm run test:economy:integration
+      - name: Run webhook Outbox battle and duel integration suite
+        working-directory: relay
+        env:
+          NODE_PATH: /tmp/autoflip-pg/node_modules
+        run: npm run test:webhook:integration
