@@ -1625,7 +1625,7 @@ async function enqueueUpdateMessages(chat, updateContext, messages) {
 }
 
 async function open(chat, firstName, sendFn, updateContext, replyKeyboard) {
-  const keyboardText = "🎮 КНОПКИ УПРАВЛЕНИЯ AUTOFLIP\\nВыбирай раздел кнопками внизу. Вводить команды вручную не нужно.";
+  const keyboardText = "🎮 КНОПКИ УПРАВЛЕНИЯ AUTOFLIP\nВыбирай раздел кнопками внизу. Вводить команды вручную не нужно.";
   if (updateContext && process.env.TELEGRAM_OUTBOX_WORKER_ENABLED === "true") {
     const run = await withState(chat, firstName, state => ({
       text: mainText(state),
