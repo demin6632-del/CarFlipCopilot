@@ -14,6 +14,7 @@ This Worker is an ingress and durable-queue relay. It does **not** contain the g
 
 Bindings:
 - `AUTOFLIP_UPDATES`: Cloudflare Queue producer binding; queue name `autoflip-telegram-updates`.
+- Consumer dead-letter queue: `autoflip-telegram-updates-dlq` (configured in `wrangler.toml`; Cloudflare creates it automatically if it does not exist).
 
 Secrets:
 - `TELEGRAM_BOT_TOKEN`: token of the isolated test bot only.
@@ -28,11 +29,12 @@ Variables:
 ## Setup outline
 
 1. Create the queue `autoflip-telegram-updates`.
-2. Configure the producer and consumer in `wrangler.toml`.
+2. Configure the producer and consumer in `wrangler.toml`; the consumer sends exhausted retries to `autoflip-telegram-updates-dlq` instead of silently discarding them.
 3. Set the secrets and variables above in Cloudflare; never commit them.
 4. Implement and test the backend route described below.
 5. Deploy the Worker, then call `POST /admin/set-webhook` with `Authorization: Bearer <ADMIN_SECRET>`.
-6. Verify test bot messages and queue retries. Do not configure production Telegram bot.
+6. Monitor the DLQ in the Cloudflare dashboard after failures; messages there require investigation and a deliberate replay, not blind automatic replay.
+7. Verify test bot messages and queue retries. Do not configure production Telegram bot.
 
 ## Backend contract — required before deployment
 
@@ -52,4 +54,4 @@ Cloudflare Workers Free currently documents 100,000 Worker requests/day and 10 m
 
 ## Status
 
-Scaffold only. Not deployed. Not connected to any bot token. Does not touch production.
+Scaffold only. Not deployed. Not connected to any bot token. Does not touch production. Failed messages are configured to land in a dedicated DLQ after the retry limit.
