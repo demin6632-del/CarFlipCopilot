@@ -220,3 +220,19 @@ The Worker and backend webhook remain opt-in scaffolding. They are not deployed;
 4. The Worker, Queue, and isolated Render backend have not been deployed/configured together. No live test-bot webhook has been registered.
 5. Cloudflare free-tier usage limits must be confirmed before provisioning.
 
+## Telegram account-link command migration (2026-12-05)
+
+- `confirmTelegramAccountLinkInTransaction()` now allows account mapping creation, one-time challenge consumption, update-journal claim, and success response Outbox insert to share one PostgreSQL transaction.
+- `/link КОД` now claims the Telegram update before redemption and stores the result message in the Outbox in that same transaction. Re-delivery of the same update cannot create a second mapping or enqueue another response.
+- Usage, private-chat, invalid-code, already-linked, and conflict responses use journaled Outbox delivery when the sender is enabled.
+- `autonomous-game.init()` now also creates the Telegram account-link and challenge tables/indexes on a clean database; these had previously existed in the long-lived test database but were not bootstrapped by the game initializer.
+- The PostgreSQL integration suite now covers successful link redemption, duplicate update delivery, invalid-code response delivery, and confirms that the help response does not create a player profile.
+- The existing account-link unit test contract (including private-chat validation before opening a transaction) is preserved.
+
+### Remaining blockers
+
+1. Media/photo screens remain outside the text-only Outbox.
+2. Some validation and business-rule failure replies still use direct Telegram sends after rollback; these need a consistent retry and durable-response design.
+3. The Worker, Queue, and isolated Render backend have not been deployed/configured together. No live test-bot webhook has been registered.
+4. Cloudflare free-tier usage limits must be confirmed before provisioning.
+
