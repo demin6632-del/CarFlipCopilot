@@ -1337,7 +1337,7 @@ async function cancelStreetDuel(chat,duelId,updateContext){
     const duel=dr.rows[0];
     if(String(duel.challenger_chat_id)!==String(chat)){const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"street-duel-cancel-not-owner","⚠️ Отменить вызов может только его создатель.",{inline_keyboard:[[{text:"🏁 Открыть уличные дуэли",callback_data:"ag:duel"}]]});return {ok:false,reason:"owner",outboxQueued};}
     const pr=await client.query("SELECT state FROM autonomous_game_state WHERE chat_id=$1 FOR UPDATE",[String(chat)]);
-    if(!pr.rowCount){await client.query("ROLLBACK");return {ok:false,reason:"no_profile"};}
+    if(!pr.rowCount){const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"street-duel-cancel-no-profile","⚠️ Сначала открой игру командой /start.",{inline_keyboard:[[{text:"🏠 Открыть AUTOFLIP",callback_data:"ag:home"}]]});return {ok:false,reason:"no_profile",outboxQueued};}
     const state=pr.rows[0].state;
     addTx(state,"street_duel_refund",Number(duel.stake),"Возврат ставки за отмену дуэли №"+duel.id);
     await persistEconomyLedger(client,chat,state);
@@ -1373,7 +1373,7 @@ async function joinStreetDuel(chat,name,duelId,updateContext){
       if(!claimed){await client.query("ROLLBACK");return {ok:false,reason:"duplicate",duplicate:true};}
     }
     const dr=await client.query("SELECT * FROM autonomous_street_duels WHERE id=$1 AND status='open' FOR UPDATE",[Number(duelId)]);
-    if(!dr.rowCount){await client.query("ROLLBACK");return {ok:false,reason:"closed"};}
+    if(!dr.rowCount){const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"street-duel-join-closed","⚠️ Этот вызов уже завершён.",{inline_keyboard:[[{text:"🏁 Открыть уличные дуэли",callback_data:"ag:duel"}]]});return {ok:false,reason:"closed",outboxQueued};}
     const duel=dr.rows[0];
     if(String(duel.challenger_chat_id)===String(chat)){const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"street-duel-join-self","⚠️ Нельзя принять собственный вызов.",{inline_keyboard:[[{text:"🏁 Открыть уличные дуэли",callback_data:"ag:duel"}]]});return {ok:false,reason:"self",outboxQueued};}
     const ids=[String(duel.challenger_chat_id),String(chat)].sort();
@@ -1784,9 +1784,16 @@ async function handleText(chat,text,firstName,sendFn,updateContext) {
     if (pendingListing?.vehicleId) {
       const askingPrice = parseMarketplacePrice(raw);
       if (askingPrice === null) {
-        await sendFn(chat, "⚠️ Неверная цена. Отправь целое число от 1 до 1 000 000 000 000 без букв и знаков. Например: 850000.", {
-          reply_markup: { inline_keyboard: [[{ text: "❌ Отмена", callback_data: "ag:pmarket_cancel_pending" }]] }
-        });
+        const text = "⚠️ Неверная цена. Отправь целое число от 1 до 1 000 000 000 000 без букв и знаков. Например: 850000.";
+        const extra = { reply_markup: { inline_keyboard: [[{ text: "❌ Отмена", callback_data: "ag:pmarket_cancel_pending" }]] } };
+        if (updateContext && process.env.TELEGRAM_OUTBOX_WORKER_ENABLED === "true") {
+          const delivery = await enqueueUpdateMessages(chat, updateContext, [{
+            messageKey: "marketplace-invalid-price",
+            payload: { text, extra }
+          }]);
+          if (delivery.queued || delivery.duplicate) return true;
+        }
+        await sendFn(chat, text, extra);
         return true;
       }
       try {
@@ -2083,18 +2090,23 @@ async function handleCallback(chat,data,firstName,sendFn,answerFn,callbackId,upd
       if (car.marketplaceListingId) return { ok: false, reason: "listed" };
       state.pendingMarketplaceListing = { vehicleId: String(car.id), model: String(car.model || "Автомобиль") };
       return { ok: true, model: String(car.model || "Автомобиль") };
-    }, callbackId, updateContext, ({ result }) => result?.ok ? [{
-      messageKey: "marketplace-price-prompt",
-      payload: {
-        text: "💰 УКАЖИ ЦЕНУ\\n\\nАвтомобиль: " + result.model + "\\nСрок размещения: 7 дней.\\n\\nОтправь одним сообщением цену в рублях, только цифры. Например: 850000.\\nДеньги сейчас не списываются.",
-        extra: { reply_markup: { inline_keyboard: [[{ text: "❌ Отмена", callback_data: "ag:pmarket_cancel_pending" }]] } }
-      }
-    }] : []);
+    }, callbackId, updateContext, ({ result }) => {
+      const ok = Boolean(result?.ok);
+      const text = ok
+        ? "💰 УКАЖИ ЦЕНУ\\n\\nАвтомобиль: " + result.model + "\\nСрок размещения: 7 дней.\\n\\nОтправь одним сообщением цену в рублях, только цифры. Например: 850000.\\nДеньги сейчас не списываются."
+        : result?.reason === "listed" ? "🔒 Эта машина уже выставлена на общий рынок."
+        : "⚠️ Автомобиль не найден в твоём гараже.";
+      const keyboard = ok
+        ? [[{ text: "❌ Отмена", callback_data: "ag:pmarket_cancel_pending" }]]
+        : [[{ text: "🚘 Мои автомобили", callback_data: "ag:pmarket_sell" }]];
+      return [{ messageKey: "marketplace-price-prompt", payload: { text, extra: { reply_markup: { inline_keyboard: keyboard } } } }];
+    });
     if (selected.result?.duplicate) {
       if (updateContext && process.env.TELEGRAM_OUTBOX_WORKER_ENABLED === "true") return true;
       await sendFn(chat, "↩️ Этот выбор уже обработан. Открой выставление автомобиля ещё раз.", { reply_markup: { inline_keyboard: [[{ text: "🚘 Выставить автомобиль", callback_data: "ag:pmarket_sell" }]] } });
       return true;
     }
+    if (selected.outboxQueued) return true;
     if (!selected.result?.ok) {
       await sendFn(chat, selected.result?.reason === "listed" ? "🔒 Эта машина уже выставлена на общий рынок." : "⚠️ Автомобиль не найден в твоём гараже.", { reply_markup: { inline_keyboard: [[{ text: "🚘 Мои автомобили", callback_data: "ag:pmarket_sell" }]] } });
       return true;
