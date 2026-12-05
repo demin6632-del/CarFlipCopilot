@@ -578,12 +578,20 @@ async function withState(chat, firstName, mutate, callbackId, updateContext, out
     state.meta=state.meta||{seed:seedFor(chat),turn:0,createdAt:Date.now(),day:1,plateCycle:0};
     ensureVehiclePlates(state);
     if(callbackId && state.processedCallbacks.includes(String(callbackId))) {
-      await client.query("ROLLBACK");
-      return {state,result:{duplicate:true}};
+      const outboxQueued = await rejectClaimedUpdate(
+        client, updateContext, chat, "callback-duplicate-" + String(callbackId).slice(0, 80),
+        "↩️ Это действие уже было обработано. Состояние игры не изменилось.",
+        { inline_keyboard: [[{ text: "🏠 Главное меню", callback_data: "ag:home" }]] }
+      );
+      return {state,result:{duplicate:true},outboxQueued};
     }
     if(callbackId && !(await claimProcessedCallback(client, chat, callbackId))) {
-      await client.query("ROLLBACK");
-      return {state,result:{duplicate:true}};
+      const outboxQueued = await rejectClaimedUpdate(
+        client, updateContext, chat, "callback-duplicate-" + String(callbackId).slice(0, 80),
+        "↩️ Это действие уже было обработано. Состояние игры не изменилось.",
+        { inline_keyboard: [[{ text: "🏠 Главное меню", callback_data: "ag:home" }]] }
+      );
+      return {state,result:{duplicate:true},outboxQueued};
     }
     const result=await mutate(state, client);
     await persistEconomyLedger(client,chat,state);
