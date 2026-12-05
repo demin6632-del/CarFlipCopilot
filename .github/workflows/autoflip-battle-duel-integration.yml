@@ -22,6 +22,9 @@ on:
       - "relay/autonomous-game-webhook.integration.test.js"
       - "relay/telegram-update-store.js"
       - "relay/telegram-outbox-worker.js"
+      - "relay/telegram-account-linking.js"
+      - "relay/telegram-link-command.js"
+      - "relay/telegram-bot.js"
       - "relay/package.json"
       - ".github/workflows/autoflip-battle-duel-integration.yml"
 
