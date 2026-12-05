@@ -71,7 +71,7 @@ const healthServer = http.createServer(async (req,res)=>{
   }
   if (req.method === "POST" && req.url === "/telegram/webhook") {
     if (process.env.TELEGRAM_WEBHOOK_MODE !== "true") return respondJson(res, 503, { error: "webhook_mode_disabled" });
-    if (process.env.TELEGRAM_UPDATE_JOURNAL_ENABLED !== "true" || !process.env.TELEGRAM_BOT_KEY || !BOT_TOKEN) {
+    if (process.env.TELEGRAM_UPDATE_JOURNAL_ENABLED !== "true" || process.env.TELEGRAM_OUTBOX_WORKER_ENABLED !== "true" || !process.env.TELEGRAM_BOT_KEY || !BOT_TOKEN) {
       return respondJson(res, 503, { error: "webhook_delivery_not_configured" });
     }
     if (!safeSecretEqual(process.env.BACKEND_WEBHOOK_SECRET, req.headers["x-autoflip-worker-secret"])) {
@@ -270,7 +270,7 @@ async function handleMessage(m, updateContext){
   const controlActions={"🚗 Рынок":"market","🌐 Общий рынок":"pmarket","🚘 Мои объявления":"pmarket_mine","🏠 Гараж":"garage","📅 Сегодня":"day","📋 Контракты":"contracts","🔢 Номера":"plates","📊 Статистика":"stats","🏦 Банк":"finance","🏆 Рейтинг игроков":"leaderboard","📦 Контейнеры":"containers","⚔️ Сражения":"battle","🏁 Уличные дуэли":"duel","🏆 Чемпионат":"championship","🏠 Главное меню":"home","⬅️ В меню":"home"};
   if(controlActions[text]) return autonomousGame.handleCallback(chat,"ag:"+controlActions[text],m.from?.first_name||"Перекуп",(c,t,extra)=>send(c,t,extra),()=>Promise.resolve(),undefined,updateContext);
   if(command==="/help") {
-    const helpText="🧭 AUTOFLIP — ПОМОЩЬ\\n\\n/start — начать\\n/game — открыть игру\\n/perekup — открыть игру\\n/link КОД — привязать профиль\\n/help — эта помощь\\n\\nИспользуй кнопки внутри игры.";
+    const helpText="🧭 AUTOFLIP — ПОМОЩЬ\n\n/start — начать\n/game — открыть игру\n/perekup — открыть игру\n/link КОД — привязать профиль\n/help — эта помощь\n\nИспользуй кнопки внутри игры.";
     const helpMarkup={inline_keyboard:[[{text:"🎮 Открыть AUTOFLIP",callback_data:"ag:home"}]]};
     if(updateContext && process.env.TELEGRAM_OUTBOX_WORKER_ENABLED==="true"){
       const delivery=await autonomousGame.enqueueUpdateMessages(chat,updateContext,[{
@@ -464,7 +464,7 @@ autonomousGame.init().then(async ok=>{
   }
 }).catch(e=>console.log("Autonomous game DB init:",e.message));
 if (process.env.TELEGRAM_WEBHOOK_MODE === "true") {
-  if (process.env.TELEGRAM_UPDATE_JOURNAL_ENABLED !== "true" || !process.env.TELEGRAM_BOT_KEY || !process.env.BACKEND_WEBHOOK_SECRET || !BOT_TOKEN) {
+  if (process.env.TELEGRAM_UPDATE_JOURNAL_ENABLED !== "true" || process.env.TELEGRAM_OUTBOX_WORKER_ENABLED !== "true" || !process.env.TELEGRAM_BOT_KEY || !process.env.BACKEND_WEBHOOK_SECRET || !BOT_TOKEN) {
     console.error("Telegram webhook mode requested but required secrets/journaling config is missing; polling remains disabled.");
   } else {
     console.log("Telegram delivery mode: authenticated backend webhook; polling disabled.");
