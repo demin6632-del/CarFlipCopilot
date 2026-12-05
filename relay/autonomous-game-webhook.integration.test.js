@@ -289,6 +289,19 @@ async function run() {
     });
     assert.match((await outboxFor(invalidPriceUpdate)).rows[0].payload.text, /Неверная цена/);
 
+    // Read-only screens are also journaled and batched into the Outbox.
+    const browseUpdate = 810000020;
+    await callback(owner, "ag:pmarket:0", "Webhook Owner", "webhook-market-browse-" + suffix, browseUpdate);
+    assert.equal((await outboxFor(browseUpdate)).rowCount, 1);
+
+    const battleScreenUpdate = 810000021;
+    await callback(owner, "ag:battle", "Webhook Owner", "webhook-battle-screen-" + suffix, battleScreenUpdate);
+    assert.equal((await outboxFor(battleScreenUpdate)).rowCount, 1);
+
+    const duelScreenUpdate = 810000022;
+    await callback(owner, "ag:duel", "Webhook Owner", "webhook-duel-screen-" + suffix, duelScreenUpdate);
+    assert.ok((await outboxFor(duelScreenUpdate)).rowCount >= 1);
+
     // /link redeems the challenge and persists its success message in the same transaction.
     const linkedUserId = "910000000000001";
     const linkChallenge = await issueTelegramLinkChallenge(pool, linkedUserId);
@@ -351,7 +364,7 @@ async function run() {
        WHERE j.bot_key=$1 AND j.update_id=ANY($2::bigint[])
        GROUP BY j.update_id
        HAVING COUNT(o.id)=0`,
-      [botKey, [createUpdate, joinUpdate, startUpdate, duelCreateUpdate, duelJoinUpdate, cancelCreateUpdate, cancelUpdate, startupUpdate, helpUpdate, linkUpdate, invalidLinkUpdate, photoUpdate, rejectedCreateUpdate, rejectedStartUpdate, alreadyJoinedUpdate, selfJoinUpdate, rejectedCancelUpdate, selectVehicleUpdate, invalidPriceUpdate]]
+      [botKey, [createUpdate, joinUpdate, startUpdate, duelCreateUpdate, duelJoinUpdate, cancelCreateUpdate, cancelUpdate, startupUpdate, helpUpdate, linkUpdate, invalidLinkUpdate, photoUpdate, rejectedCreateUpdate, rejectedStartUpdate, alreadyJoinedUpdate, selfJoinUpdate, rejectedCancelUpdate, selectVehicleUpdate, invalidPriceUpdate, browseUpdate, battleScreenUpdate, duelScreenUpdate]]
     );
     assert.equal(missingOutbox.rowCount, 0);
 
