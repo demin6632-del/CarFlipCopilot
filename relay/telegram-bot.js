@@ -290,6 +290,8 @@ async function handleMessage(m, updateContext){
     return handleTelegramLinkCommand(m,{
       pool,
       send,
+      updateContext,
+      enqueueUpdateMessages:autonomousGame.enqueueUpdateMessages,
       onError:error=>console.error("TELEGRAM ACCOUNT LINK ERROR:",error?.message||error)
     });
   }
