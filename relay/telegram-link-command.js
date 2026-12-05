@@ -26,7 +26,7 @@ async function handleTelegramLinkCommand(message, options = {}) {
   const updateContext = options.updateContext;
   const chatId = message?.chat?.id;
   const fromId = message?.from?.id;
-  const parts = String(message?.text || "").trim().split(/\\s+/);
+  const parts = String(message?.text || "").trim().split(/\s+/);
   const code = parts.length === 2 ? parts[1] : "";
   const useOutbox = Boolean(
     updateContext &&
