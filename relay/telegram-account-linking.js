@@ -126,6 +126,10 @@ async function confirmTelegramAccountLinkInTransaction(client, input = {}) {
 
 async function confirmTelegramAccountLink(pool, input = {}) {
   if (!pool || typeof pool.connect !== "function") throw new Error("DATABASE_POOL_REQUIRED");
+  validTelegramId(input.telegramUserId);
+  if (input.chatType !== "private") throw new Error("PRIVATE_CHAT_REQUIRED");
+  validTelegramId(input.privateChatId);
+  hashLinkCode(input.code);
   return inTransaction(pool, client => confirmTelegramAccountLinkInTransaction(client, input));
 }
 
