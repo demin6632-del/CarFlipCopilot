@@ -1709,6 +1709,7 @@ async function handleText(chat,text,firstName,sendFn,updateContext) {
           return [{ messageKey: "marketplace-listing-result", payload: { text, extra } }];
         });
         if (run.result?.duplicate) {
+          if (updateContext && process.env.TELEGRAM_OUTBOX_WORKER_ENABLED === "true") return true;
           await sendFn(chat, "↩️ Это сообщение уже обработано.", { reply_markup: { inline_keyboard: [[{ text: "📋 Мои объявления", callback_data: "ag:pmarket_mine" }]] } });
         } else if (!run.outboxQueued) {
           if (run.result?.ok) {
@@ -1774,6 +1775,7 @@ async function handleText(chat,text,firstName,sendFn,updateContext) {
           }
           return [{ messageKey: "purchase-negotiation-response", payload: reply }];
         });
+        if (run?.result?.duplicate && updateContext && process.env.TELEGRAM_OUTBOX_WORKER_ENABLED === "true") return true;
         if(!run || !run.result || run.result.duplicate){
           await sendFn(chat,"⚠️ Торг уже обрабатывается или устарел. Открой «Осмотр» и попробуй ещё раз.",{reply_markup:{inline_keyboard:[[{text:"⬅️ Осмотр",callback_data:"ag:inspect:"+pending.carId}]]}});
           return true;
@@ -1963,6 +1965,7 @@ async function handleCallback(chat,data,firstName,sendFn,answerFn,callbackId,upd
       }
     }] : []);
     if (selected.result?.duplicate) {
+      if (updateContext && process.env.TELEGRAM_OUTBOX_WORKER_ENABLED === "true") return true;
       await sendFn(chat, "↩️ Этот выбор уже обработан. Открой выставление автомобиля ещё раз.", { reply_markup: { inline_keyboard: [[{ text: "🚘 Выставить автомобиль", callback_data: "ag:pmarket_sell" }]] } });
       return true;
     }
@@ -1987,6 +1990,7 @@ async function handleCallback(chat,data,firstName,sendFn,answerFn,callbackId,upd
         extra: { reply_markup: { inline_keyboard: [[{ text: "🌐 Общий рынок", callback_data: "ag:pmarket:0" }], [{ text: "⬅️ Меню", callback_data: "ag:home" }]] } }
       }
     }]);
+    if (run.result?.duplicate && updateContext && process.env.TELEGRAM_OUTBOX_WORKER_ENABLED === "true") return true;
     if (!run.outboxQueued) {
       await sendFn(chat, run.result?.duplicate ? "↩️ Действие уже обработано." : (run.result?.hadPending ? "Выставление отменено." : "Активное выставление не найдено."), {
         reply_markup: { inline_keyboard: [[{ text: "🌐 Общий рынок", callback_data: "ag:pmarket:0" }], [{ text: "⬅️ Меню", callback_data: "ag:home" }]] }
