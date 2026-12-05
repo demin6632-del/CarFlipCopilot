@@ -8,6 +8,7 @@ queue = "autoflip-telegram-updates"
 
 [[queues.consumers]]
 queue = "autoflip-telegram-updates"
+dead_letter_queue = "autoflip-telegram-updates-dlq"
 max_batch_size = 1
 max_batch_timeout = 1
 max_retries = 12
