@@ -84,6 +84,18 @@ async function run() {
     );
     assert.equal(battle.rowCount, 1);
 
+    // Rejected business rules are journaled and answered durably without changing balances.
+    const beforeRejectedCreate = await balance(owner);
+    const rejectedCreateUpdate = 810000013;
+    await callback(owner, "ag:battle_create", "Webhook Owner", "webhook-battle-create-rejected-" + suffix, rejectedCreateUpdate);
+    assert.equal(await balance(owner), beforeRejectedCreate);
+    assert.match((await outboxFor(rejectedCreateUpdate)).rows[0].payload.text, /открытая комната/);
+
+    const rejectedStartUpdate = 810000014;
+    await callback(owner, "ag:battle_start:" + battle.rows[0].id, "Webhook Owner", "webhook-battle-start-rejected-" + suffix, rejectedStartUpdate);
+    assert.equal(await balance(owner), beforeRejectedCreate);
+    assert.match((await outboxFor(rejectedStartUpdate)).rows[0].payload.text, /минимум два участника/);
+
     const joinUpdate = 810000002;
     const joinCallback = "webhook-battle-join-" + suffix;
     await Promise.all([
@@ -97,6 +109,12 @@ async function run() {
     );
     assert.equal(joined.rows[0].players.length, 2);
     assert.equal((await outboxFor(joinUpdate)).rowCount, 1);
+
+    const alreadyJoinedUpdate = 810000015;
+    const beforeAlreadyJoined = await balance(guest);
+    await callback(guest, "ag:battle_join:" + battle.rows[0].id, "Webhook Guest", "webhook-battle-already-joined-" + suffix, alreadyJoinedUpdate);
+    assert.equal(await balance(guest), beforeAlreadyJoined);
+    assert.match((await outboxFor(alreadyJoinedUpdate)).rows[0].payload.text, /уже участвуешь/);
 
     const startUpdate = 810000003;
     const startCallback = "webhook-battle-start-" + suffix;
@@ -144,6 +162,12 @@ async function run() {
     );
     assert.equal(duel.rowCount, 1);
 
+    const selfJoinUpdate = 810000016;
+    const beforeSelfJoin = await balance(owner);
+    await callback(owner, "ag:duel_join:" + duel.rows[0].id, "Webhook Owner", "webhook-duel-self-join-" + suffix, selfJoinUpdate);
+    assert.equal(await balance(owner), beforeSelfJoin);
+    assert.match((await outboxFor(selfJoinUpdate)).rows[0].payload.text, /собственный вызов/);
+
     const duelJoinUpdate = 810000005;
     const duelJoinCallback = "webhook-duel-join-" + suffix;
     const guestBeforeDuel = await balance(guest);
@@ -177,6 +201,12 @@ async function run() {
       [owner]
     );
     assert.equal(cancellable.rowCount, 1);
+    const rejectedCancelUpdate = 810000017;
+    await callback(
+      guest, "ag:duel_cancel:" + cancellable.rows[0].id, "Webhook Guest",
+      "webhook-duel-cancel-not-owner-" + suffix, rejectedCancelUpdate
+    );
+    assert.match((await outboxFor(rejectedCancelUpdate)).rows[0].payload.text, /только его создатель/);
     const cancelUpdate = 810000007;
     await callback(
       owner, "ag:duel_cancel:" + cancellable.rows[0].id, "Webhook Owner",
@@ -246,6 +276,19 @@ async function run() {
     assert.match(photoMessages.rows[0].payload.extra.photo_url, /^https:\/\//);
     assert.equal(photoMessages.rows[0].payload.extra.reply_markup.inline_keyboard.length > 0, true);
 
+    // Invalid marketplace price is claimed and queued without changing the pending listing.
+    const selectVehicleUpdate = 810000018;
+    await callback(
+      owner, "ag:pmarket_vehicle:" + ownerInitial.car.id, "Webhook Owner",
+      "webhook-market-select-" + suffix, selectVehicleUpdate
+    );
+    assert.equal((await outboxFor(selectVehicleUpdate)).rowCount, 1);
+    const invalidPriceUpdate = 810000019;
+    await game.handleText(owner, "не цена", "Webhook Owner", send, {
+      botKey, updateId: invalidPriceUpdate, updateKind: "message"
+    });
+    assert.match((await outboxFor(invalidPriceUpdate)).rows[0].payload.text, /Неверная цена/);
+
     // /link redeems the challenge and persists its success message in the same transaction.
     const linkedUserId = "910000000000001";
     const linkChallenge = await issueTelegramLinkChallenge(pool, linkedUserId);
@@ -308,7 +351,7 @@ async function run() {
        WHERE j.bot_key=$1 AND j.update_id=ANY($2::bigint[])
        GROUP BY j.update_id
        HAVING COUNT(o.id)=0`,
-      [botKey, [createUpdate, joinUpdate, startUpdate, duelCreateUpdate, duelJoinUpdate, cancelCreateUpdate, cancelUpdate, startupUpdate, helpUpdate, linkUpdate, invalidLinkUpdate, photoUpdate]]
+      [botKey, [createUpdate, joinUpdate, startUpdate, duelCreateUpdate, duelJoinUpdate, cancelCreateUpdate, cancelUpdate, startupUpdate, helpUpdate, linkUpdate, invalidLinkUpdate, photoUpdate, rejectedCreateUpdate, rejectedStartUpdate, alreadyJoinedUpdate, selfJoinUpdate, rejectedCancelUpdate, selectVehicleUpdate, invalidPriceUpdate]]
     );
     assert.equal(missingOutbox.rowCount, 0);
 
