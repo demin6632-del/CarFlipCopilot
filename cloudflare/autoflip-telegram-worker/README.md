@@ -26,17 +26,9 @@ Variables:
 - `WORKER_PUBLIC_URL`: deployed Worker HTTPS URL.
 - `BOT_BACKEND_URL`: isolated Render test bot URL only.
 
-## Manual deployment (test only)
+## Deployment gate
 
-A GitHub Actions workflow is prepared at `.github/workflows/autoflip-cloudflare-worker-deploy.yml`. It can deploy only when manually run against `feature/autoflip-cloudflare-webhook`; pushes do not deploy it.
-
-Before running it:
-- Add GitHub Actions repository secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`. Never paste either value into chat or commit it.
-- Create the main Queue `autoflip-telegram-updates` in the same Cloudflare account.
-- Run the workflow manually from the test branch. This deploys the Worker only; it does not register Telegram's webhook.
-- Add the Telegram/backend secrets and Worker variables in Cloudflare after deployment. Keep the test bot token separate from production.
-
-The Cloudflare API token should be narrowly scoped to the required Workers deployment and Queue read permissions. Do not use a Global API Key.
+The PR is intentionally draft and the branch is not the repository default branch. No automatic or manual GitHub Actions deploy workflow is included, so this scaffold cannot deploy itself from the draft PR. Keep deployment as a separate, explicitly approved step; do not merge this PR just to deploy the Worker.
 
 ## Setup outline
 
