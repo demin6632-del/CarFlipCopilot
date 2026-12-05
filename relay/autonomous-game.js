@@ -1972,7 +1972,7 @@ async function handleCallback(chat,data,firstName,sendFn,answerFn,callbackId,upd
   }
   if(action==="duel_cancel"){
     const result=await cancelStreetDuel(chat,id,updateContext);
-    if(result.outboxQueued)return true;
+    if(result.outboxQueued||(updateContext&&result.duplicate))return true;
     const state=await load(chat,firstName);
     const duel=result.duel||await getOpenStreetDuel()||await getStreetDuelForPlayer(chat);
     const message=result.ok?"✅ Вызов отменён. Ставка 50 000 ₽ возвращена.":(result.reason==="owner"?"⚠️ Отменить вызов может только его создатель.":(result.reason==="duplicate"?"↩️ Это действие уже обработано.":"⚠️ Этот вызов уже закрыт."));
