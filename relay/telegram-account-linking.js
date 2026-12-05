@@ -87,43 +87,50 @@ async function issueTelegramLinkChallenge(pool, telegramUserId, options = {}) {
  * Redeems a code only from a private bot chat. The challenge, mapping and
  * one-time consumption are committed atomically.
  */
-async function confirmTelegramAccountLink(pool, input = {}) {
-  if (!pool || typeof pool.connect !== "function") throw new Error("DATABASE_POOL_REQUIRED");
+async function confirmTelegramAccountLinkInTransaction(client, input = {}) {
+  if (!client || typeof client.query !== "function") throw new Error("DATABASE_CLIENT_REQUIRED");
   const telegramUserId = validTelegramId(input.telegramUserId);
   if (input.chatType !== "private") throw new Error("PRIVATE_CHAT_REQUIRED");
   const privateChatId = validTelegramId(input.privateChatId);
   const digest = hashLinkCode(input.code);
 
-  return inTransaction(pool, async client => {
-    await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", ["autoflip-link:" + telegramUserId]);
-    const challengeResult = await client.query(
-      "SELECT id, telegram_user_id, (used_at IS NULL AND expires_at > now()) AS usable FROM autonomous_telegram_link_challenges WHERE token_hash=$1 FOR UPDATE",
-      [digest]
-    );
-    const challenge = challengeResult.rows[0];
-    if (!challenge || challenge.telegram_user_id !== telegramUserId || challenge.usable !== true) {
-      return { ok: false, reason: "INVALID_OR_EXPIRED_CODE" };
-    }
+  await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", ["autoflip-link:" + telegramUserId]);
+  const challengeResult = await client.query(
+    "SELECT id, telegram_user_id, (used_at IS NULL AND expires_at > now()) AS usable FROM autonomous_telegram_link_challenges WHERE token_hash=$1 FOR UPDATE",
+    [digest]
+  );
+  const challenge = challengeResult.rows[0];
+  if (!challenge || challenge.telegram_user_id !== telegramUserId || challenge.usable !== true) {
+    return { ok: false, reason: "INVALID_OR_EXPIRED_CODE" };
+  }
 
-    const inserted = await client.query(
-      "INSERT INTO autonomous_telegram_account_links(telegram_user_id, private_chat_id) VALUES($1,$2) ON CONFLICT DO NOTHING RETURNING telegram_user_id",
+  const inserted = await client.query(
+    "INSERT INTO autonomous_telegram_account_links(telegram_user_id, private_chat_id) VALUES($1,$2) ON CONFLICT DO NOTHING RETURNING telegram_user_id",
+    [telegramUserId, privateChatId]
+  );
+  if (!inserted.rowCount) {
+    const existing = await client.query(
+      "SELECT telegram_user_id, private_chat_id FROM autonomous_telegram_account_links WHERE telegram_user_id=$1 OR private_chat_id=$2",
       [telegramUserId, privateChatId]
     );
-    if (!inserted.rowCount) {
-      const existing = await client.query(
-        "SELECT telegram_user_id, private_chat_id FROM autonomous_telegram_account_links WHERE telegram_user_id=$1 OR private_chat_id=$2",
-        [telegramUserId, privateChatId]
-      );
-      const same = existing.rows.some(row => row.telegram_user_id === telegramUserId && row.private_chat_id === privateChatId);
-      return { ok: false, reason: same ? "ACCOUNT_ALREADY_LINKED" : "ACCOUNT_LINK_CONFLICT" };
-    }
+    const same = existing.rows.some(row => row.telegram_user_id === telegramUserId && row.private_chat_id === privateChatId);
+    return { ok: false, reason: same ? "ACCOUNT_ALREADY_LINKED" : "ACCOUNT_LINK_CONFLICT" };
+  }
 
-    await client.query(
-      "UPDATE autonomous_telegram_link_challenges SET used_at=now() WHERE id=$1 AND used_at IS NULL",
-      [challenge.id]
-    );
-    return { ok: true };
-  });
+  await client.query(
+    "UPDATE autonomous_telegram_link_challenges SET used_at=now() WHERE id=$1 AND used_at IS NULL",
+    [challenge.id]
+  );
+  return { ok: true };
+}
+
+async function confirmTelegramAccountLink(pool, input = {}) {
+  if (!pool || typeof pool.connect !== "function") throw new Error("DATABASE_POOL_REQUIRED");
+  validTelegramId(input.telegramUserId);
+  if (input.chatType !== "private") throw new Error("PRIVATE_CHAT_REQUIRED");
+  validTelegramId(input.privateChatId);
+  hashLinkCode(input.code);
+  return inTransaction(pool, client => confirmTelegramAccountLinkInTransaction(client, input));
 }
 
 module.exports = {
@@ -133,5 +140,6 @@ module.exports = {
   hashLinkCode,
   createLinkCode,
   issueTelegramLinkChallenge,
-  confirmTelegramAccountLink
+  confirmTelegramAccountLink,
+  confirmTelegramAccountLinkInTransaction
 };

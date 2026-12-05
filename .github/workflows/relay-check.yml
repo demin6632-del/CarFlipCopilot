@@ -105,6 +105,7 @@ jobs:
           node player-marketplace-settlement.postgres.integration.test.js
           node player-marketplace-listings.postgres.integration.test.js
           node autonomous-game-economy.integration.test.js
+          node autonomous-game-outbox.integration.test.js
       - name: Game dashboard routing guard
         run: |
           node - <<'NODE'
@@ -155,8 +156,15 @@ jobs:
           if (!game.includes('action==="pmarket"')) throw new Error('player marketplace browse callback missing');
           if (!bot.includes('"🌐 Общий рынок":"pmarket"')) throw new Error('player marketplace reply-keyboard route missing');
           if (!game.includes('function withState')) throw new Error('transactional state guard missing');
-          if (!game.includes('async function withState(chat, firstName, mutate, callbackId)')) throw new Error('callback idempotency guard missing');
+          if (!game.includes('async function withState(chat, firstName, mutate, callbackId, updateContext, outboxFactory)')) throw new Error('callback idempotency guard missing');
           if (!game.includes('if(callbackId && state.processedCallbacks.includes(String(callbackId)))')) throw new Error('duplicate callback check is not transactional');
+          const webhookBot = fs.readFileSync('relay/telegram-bot.js','utf8');
+          if (!webhookBot.includes('req.url === "/telegram/webhook"')) throw new Error('authenticated Telegram backend webhook route missing');
+          if (!webhookBot.includes('safeSecretEqual(process.env.BACKEND_WEBHOOK_SECRET')) throw new Error('backend webhook secret comparison missing');
+          if (!webhookBot.includes('await processUpdate(update, { webhook: true, propagateErrors: true })')) throw new Error('webhook must propagate processing failures for queue retries');
+          if (!webhookBot.includes('if (options.propagateErrors) throw e;')) throw new Error('webhook processing errors are swallowed');
+          if (!webhookBot.includes('if (process.env.TELEGRAM_WEBHOOK_MODE === "true")')) throw new Error('webhook mode startup gate missing');
+          if (!webhookBot.includes('polling disabled.')) throw new Error('webhook mode must not start long polling');
           if (!game.includes('SELECT state FROM autonomous_game_state WHERE chat_id=$1 FOR UPDATE')) throw new Error('row lock missing');
           console.log('Autonomous game routing and transactional flow guard: OK');
           NODE
