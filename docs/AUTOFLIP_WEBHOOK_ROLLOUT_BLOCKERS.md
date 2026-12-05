@@ -2,12 +2,14 @@
 
 ## Current state
 
-The test-only branch contains the Cloudflare Worker/Queues ingress scaffold, authenticated Node webhook endpoint, durable update journaling, and transactional Telegram Outbox delivery. The code is not deployed.
+The test-only branch contains the Cloudflare Worker/Queues ingress scaffold, authenticated Node webhook endpoint, durable update journaling, and transactional Telegram Outbox delivery.
+
+The isolated Render service `autoflip-web-api-test` has now been manually deployed from `feature/autoflip-cloudflare-webhook` and is **live**. Important: its current start command is still `npm run start:web`, which launches only `web-account-server.js`. It serves the website/account API; it does **not** run `telegram-bot.js` and therefore does not expose the Telegram webhook route. A separate bot process or a tested combined-process/proxy arrangement is still required before configuring Cloudflare's `BOT_BACKEND_URL`.
 
 ## Implemented
 
 - Cloudflare Worker validates Telegram's webhook secret, limits request size, validates update IDs, enqueues updates, and forwards updates to the isolated backend using a separate secret.
-- Backend webhook endpoint validates its secret and update payload, propagates handler errors for Queue retries, and refuses updates until the Outbox sender is actually running.
+- Telegram bot process contains an authenticated `POST /telegram/webhook` endpoint. It validates its secret and update payload, propagates handler errors for Queue retries, and refuses updates until the Outbox sender is actually running.
 - Webhook mode requires `TELEGRAM_UPDATE_JOURNAL_ENABLED=true` and `TELEGRAM_OUTBOX_WORKER_ENABLED=true`.
 - PostgreSQL update journal deduplicates Telegram update IDs. Transactional Outbox records are written in the same transaction as the corresponding game-state changes.
 - Outbox sender uses leases, retries, and capped exponential backoff. Delivery is at-least-once, not exactly-once; Telegram may receive a duplicate if the process crashes after a send is accepted but before the row is marked sent.
@@ -20,31 +22,39 @@ The test-only branch contains the Cloudflare Worker/Queues ingress scaffold, aut
 
 ## Automated validation
 
-- PostgreSQL integration run `47494459279`: success. Covers battle/duel success and rejection paths, duplicate concurrent updates, balance/ledger integrity, two-player Outbox responses, startup/help, account-link success/duplicate/invalid-code behavior, car-photo Outbox enqueueing, invalid marketplace prices, read-only screens, and replayed callback IDs.
-- Telegram delivery primitives run `47494459236`: success.
-- Cloudflare Worker Check run `47494459839`: success, including the dead-letter queue configuration assertion.
-- Additional Worker checks `47494445784` and `47494434150`: success.
+Latest workflow runs for deployed commit `197ad05c4cc53032181b47ee8d679c957d090124`:
+- PostgreSQL battle/duel integration: run `47494707472` — success.
+- Telegram delivery primitives: run `47494707412` — success.
+- Cloudflare Worker Check: run `47494707445` — success.
+
+These are automated code/integration tests; they do not prove a live Telegram webhook round-trip.
+
 - Isolated Neon project `autoflip-test-db`, branch `autoflip-battle-duel-qa`: schema verified. The branch includes the game, marketplace, duel/battle, account-link, web-session, vehicle registry, update journal, and Outbox tables. No production Neon project was accessed.
 
-## Current isolated Render target
+## Current isolated Render service
 
-The intended test API service is `autoflip-web-api-test` in the `My Workspace` workspace:
+`autoflip-web-api-test` in the `My Workspace` workspace:
 - URL: `https://autoflip-web-api-test.onrender.com`
 - Region/plan: Frankfurt / Free
-- Current branch: `feature/autoflip-e2e-test`
+- Current branch: `feature/autoflip-cloudflare-webhook`
+- Deployed commit: `197ad05c4cc53032181b47ee8d679c957d090124`
+- Latest deploy: `dep-dc9sapjm8hqs739hp490` — live
 - Auto-deploy: off
 - Build command: `cd relay && npm install`
 - Start command: `cd relay && npm run start:web`
 
-This service has not been changed. Before a live webhook test, its branch must be switched to `feature/autoflip-cloudflare-webhook` in the Render Dashboard, then manually deployed. Do not use the similarly named `autoflip-link-bot-test` service for the webhook backend.
+Render logs confirm `AUTOFLIP web account API listening on port 10000` and a successful HTTP 200 request to `/`. This confirms the web API process started; database-backed `/health` and Telegram delivery have not yet been verified in this deployment.
+
+The similarly named `autoflip-link-bot-test` service is **not** the webhook backend; its start command is `node relay/test-link-bot.js`.
 
 ## Remaining work before a live test
 
-1. Rare setup/configuration errors before a database connection is available remain outside the transactional Outbox.
-2. The Worker, Queue, and isolated Render backend have not been deployed/configured together. No live test-bot webhook has been registered.
-3. Recheck Cloudflare Free limits in the dashboard before provisioning: Workers Free includes 100,000 requests/day; Queues Free includes 10,000 operations/day. Typical delivery costs one write, one read, and one delete; retries add reads. Free Queue retention is 24 hours. Limits may change.
-4. Configure the isolated Render service with the test database and test bot secrets; do not share secrets in chat.
-5. After deployment, test duplicate updates, Queue retries, Outbox retries, sender restart/crash window, and real test-bot messages.
+1. Decide and implement the test-only runtime topology: a separate Telegram bot service with the test database/token, or a reviewed combined-process/proxy setup. The current web API service alone cannot receive Telegram webhook updates.
+2. Ensure the bot process uses the isolated test database and test bot token. Secrets must be entered directly in Render/Cloudflare dashboards; never paste them into chat or commit them.
+3. Configure the bot process with `TELEGRAM_WEBHOOK_MODE=true`, `TELEGRAM_UPDATE_JOURNAL_ENABLED=true`, `TELEGRAM_OUTBOX_WORKER_ENABLED=true`, `TELEGRAM_BOT_KEY`, and `BACKEND_WEBHOOK_SECRET`. Do not enable webhook mode until the correct bot process and DB are ready.
+4. Deploy the Cloudflare Worker, create/configure the Queue and DLQ, and set its secrets/variables. Verify current Cloudflare Free limits in the dashboard before provisioning; limits can change.
+5. Register the **test bot only** using the Worker's admin endpoint. No webhook is currently registered.
+6. Test duplicate updates, Queue retries, Outbox retries, sender restart/crash window, and real test-bot messages.
 
 ## Safety restrictions
 
