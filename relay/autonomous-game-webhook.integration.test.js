@@ -189,6 +189,50 @@ async function run() {
     );
     assert.equal(cancelled.rows[0].status, "cancelled");
 
+    // /start queues the persistent reply keyboard and game screen in one journaled transaction.
+    const startChat = "webhook-start-" + suffix;
+    const startUpdate = 810000008;
+    const replyKeyboard = {
+      keyboard: [[{ text: "🎮 Open AUTOFLIP", web_app: { url: "https://example.test/app" } }]],
+      resize_keyboard: true,
+      is_persistent: true
+    };
+    await game.open(startChat, "Start Tester", send, context(startUpdate), replyKeyboard);
+    const startMessages = await outboxFor(startUpdate);
+    assert.equal(startMessages.rowCount, 2);
+    assert.deepEqual(
+      startMessages.rows.map(row => row.message_key).sort(),
+      ["game-home-screen", "start-reply-keyboard"]
+    );
+    assert.equal(
+      startMessages.rows.find(row => row.message_key === "start-reply-keyboard").payload.extra.reply_markup.is_persistent,
+      true
+    );
+
+    // /help does not create a player profile, but its response is still journaled and durable.
+    const helpChat = "webhook-help-" + suffix;
+    const helpUpdate = 810000009;
+    const helpPayload = {
+      text: "AUTOFLIP help",
+      extra: { reply_markup: { inline_keyboard: [[{ text: "Open", callback_data: "ag:home" }]] } }
+    };
+    const helpQueued = await game.enqueueUpdateMessages(helpChat, context(helpUpdate), [{
+      messageKey: "help-response",
+      payload: helpPayload
+    }]);
+    assert.equal(helpQueued.queued, true);
+    const helpDuplicate = await game.enqueueUpdateMessages(helpChat, context(helpUpdate), [{
+      messageKey: "help-response",
+      payload: { text: "duplicate" }
+    }]);
+    assert.equal(helpDuplicate.duplicate, true);
+    assert.equal((await outboxFor(helpUpdate)).rowCount, 1);
+    const helpProfile = await pool.query(
+      "SELECT chat_id FROM autonomous_game_state WHERE chat_id=$1",
+      [helpChat]
+    );
+    assert.equal(helpProfile.rowCount, 0);
+
     // Every successful journaled operation has a durable Outbox entry; no direct fallback was sent.
     assert.equal(sent.length, 0);
     const missingOutbox = await pool.query(
@@ -199,7 +243,7 @@ async function run() {
        WHERE j.bot_key=$1 AND j.update_id=ANY($2::bigint[])
        GROUP BY j.update_id
        HAVING COUNT(o.id)=0`,
-      [botKey, [createUpdate, joinUpdate, startUpdate, duelCreateUpdate, duelJoinUpdate, cancelCreateUpdate, cancelUpdate]]
+      [botKey, [createUpdate, joinUpdate, startUpdate, duelCreateUpdate, duelJoinUpdate, cancelCreateUpdate, cancelUpdate, startUpdate, helpUpdate]]
     );
     assert.equal(missingOutbox.rowCount, 0);
 
