@@ -1,0 +1,36 @@
+name: AUTOFLIP Telegram delivery primitives
+on:
+  pull_request:
+    paths:
+      - "relay/telegram-update-store.js"
+      - "relay/telegram-update-store.test.js"
+      - "relay/telegram-outbox-worker.js"
+      - "relay/telegram-outbox-worker.test.js"
+      - "relay/autonomous-game.js"
+      - "relay/telegram-bot.js"
+      - "package.json"
+      - ".github/workflows/autoflip-telegram-store-check.yml"
+  push:
+    branches:
+      - "feature/autoflip-cloudflare-webhook"
+    paths:
+      - "relay/telegram-update-store.js"
+      - "relay/telegram-update-store.test.js"
+      - "relay/telegram-outbox-worker.js"
+      - "relay/telegram-outbox-worker.test.js"
+      - "relay/autonomous-game.js"
+      - "relay/telegram-bot.js"
+      - "package.json"
+      - ".github/workflows/autoflip-telegram-store-check.yml"
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: node --check relay/autonomous-game.js
+      - run: node --check relay/telegram-bot.js
+      - run: node --check relay/telegram-outbox-worker.js
+      - run: npm run test:telegram-delivery

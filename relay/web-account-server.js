@@ -74,14 +74,38 @@ function json(res, status, payload) {
 function databasePoolOptions(env = process.env) {
   return {
     connectionString: env.DATABASE_URL,
-    // Verify PostgreSQL certificates by default. Only explicitly disable TLS
-    // for isolated local/test databases that do not provide TLS.
     ssl: env.DATABASE_SSL === "false" ? false : { rejectUnauthorized: true },
     max: 5,
     connectionTimeoutMillis: 5000,
     query_timeout: 7000,
     statement_timeout: 7000
   };
+}
+
+function proxyTelegramWebhook(req, res, port) {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    json(res, 503, { error: "telegram_backend_unavailable" });
+    req.resume();
+    return;
+  }
+  const upstream = http.request({
+    hostname: "127.0.0.1",
+    port,
+    path: req.url,
+    method: req.method,
+    headers: { ...req.headers, host: "127.0.0.1:" + port }
+  }, upstreamRes => {
+    const headers = { "cache-control": "no-store" };
+    if (upstreamRes.headers["content-type"]) headers["content-type"] = upstreamRes.headers["content-type"];
+    res.writeHead(upstreamRes.statusCode || 502, headers);
+    upstreamRes.pipe(res);
+  });
+  upstream.on("error", error => {
+    console.error("AUTOFLIP TELEGRAM WEBHOOK PROXY ERROR:", error?.message || error);
+    if (!res.headersSent) json(res, 502, { error: "telegram_backend_unavailable" });
+    else res.destroy(error);
+  });
+  req.pipe(upstream);
 }
 
 function createWebAccountServer(options = {}) {
@@ -95,19 +119,25 @@ function createWebAccountServer(options = {}) {
     now: options.now,
     onError: options.onError
   });
+  const telegramWebhookPort = Number(options.telegramWebhookPort ?? process.env.TELEGRAM_INTERNAL_PORT ?? 0);
 
   const server = http.createServer(async (req, res) => {
     const requestStartedAt = Date.now();
-    const path = String(req.url || "").split("?")[0];
+    const pathname = String(req.url || "").split("?")[0];
     res.on("finish", () => {
       console.log("AUTOFLIP WEB API REQUEST", JSON.stringify({
         method: req.method,
-        path,
+        path: pathname,
         status: res.statusCode,
         durationMs: Date.now() - requestStartedAt
       }));
     });
-    if (path === "/health" && req.method === "GET") {
+
+    if (pathname === "/telegram/webhook" && req.method === "POST") {
+      proxyTelegramWebhook(req, res, telegramWebhookPort);
+      return;
+    }
+    if (pathname === "/health" && req.method === "GET") {
       try {
         await pool.query("SELECT 1");
         json(res, 200, { ok: true, service: "autoflip-web-account-api" });
@@ -118,7 +148,7 @@ function createWebAccountServer(options = {}) {
       return;
     }
 
-    if (path === "/api/web" || path.startsWith("/api/web/")) {
+    if (pathname === "/api/web" || pathname.startsWith("/api/web/")) {
       try {
         const handled = await handleAccount(req, res);
         if (!handled && !res.writableEnded) json(res, 404, { error: "NOT_FOUND" });
@@ -129,7 +159,7 @@ function createWebAccountServer(options = {}) {
       return;
     }
 
-    await serveWebAsset(req, res, path);
+    await serveWebAsset(req, res, pathname);
   });
 
   server.requestTimeout = 15_000;
@@ -153,6 +183,7 @@ async function start() {
     pool,
     botToken: process.env.TELEGRAM_BOT_TOKEN,
     webOrigin: process.env.WEB_APP_ORIGIN,
+    telegramWebhookPort: Number(process.env.TELEGRAM_INTERNAL_PORT || 0),
     onError: error => console.error("AUTOFLIP WEB API ERROR:", error?.message || error)
   });
 
@@ -191,4 +222,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { createWebAccountServer, databasePoolOptions, start };
+module.exports = { createWebAccountServer, databasePoolOptions, proxyTelegramWebhook, start };

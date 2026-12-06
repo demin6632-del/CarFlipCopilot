@@ -1,29 +1,102 @@
 const http = require("http");
+const crypto = require("node:crypto");
 const { Pool } = require("pg");
 const https = require("https");
 const sharp = require("sharp");
 const { acquireTelegramPollLock, releaseTelegramPollLock } = require("./telegram-poll-lock");
 const autonomousGame = require("./autonomous-game");
 const { handleTelegramLinkCommand } = require("./telegram-link-command");
+const { startTelegramOutboxWorker } = require("./telegram-outbox-worker");
 
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || "";
 const API = "https://api.telegram.org/bot" + BOT_TOKEN;
 const HEALTH_PORT = Number(process.env.PORT || 10000);
 const keepAliveAgent = new https.Agent({keepAlive:true,maxSockets:32,maxFreeSockets:8,timeout:60000,freeSocketTimeout:15000});
-let offset=0,polling=false;
+let offset=0,polling=false,stopOutboxWorker=null,outboxWorkerStarted=false;
 let pollStatePoolPromise=null;
 const updateQueues=new Map();
 const failedUpdateAttempts=new Map();
 const MAX_UPDATE_RETRIES=5;
 const BOT_REQUEST_TIMEOUT=10000;
 
-const healthServer = http.createServer((req,res)=>{
+function respondJson(res, status, payload) {
+  res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+  res.end(JSON.stringify(payload));
+}
+function safeSecretEqual(expected, supplied) {
+  if (typeof expected !== "string" || !expected || typeof supplied !== "string") return false;
+  const a = Buffer.from(expected, "utf8");
+  const b = Buffer.from(supplied, "utf8");
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+function readLimitedJson(req, maxBytes = 96 * 1024) {
+  return new Promise((resolve, reject) => {
+    const declared = Number(req.headers["content-length"] || 0);
+    if (declared > maxBytes) {
+      req.resume();
+      reject(Object.assign(new Error("PAYLOAD_TOO_LARGE"), { statusCode: 413 }));
+      return;
+    }
+    let total = 0;
+    let tooLarge = false;
+    const chunks = [];
+    req.on("data", chunk => {
+      if (tooLarge) return;
+      total += chunk.length;
+      if (total > maxBytes) {
+        tooLarge = true;
+        chunks.length = 0;
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      if (tooLarge) {
+        reject(Object.assign(new Error("PAYLOAD_TOO_LARGE"), { statusCode: 413 }));
+        return;
+      }
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+      } catch {
+        reject(Object.assign(new Error("INVALID_JSON"), { statusCode: 400 }));
+      }
+    });
+    req.on("error", reject);
+  });
+}
+const healthServer = http.createServer(async (req,res)=>{
   if(req.url === "/" || req.url === "/health"){
-    res.writeHead(200,{"content-type":"text/plain; charset=utf-8"});
-    return res.end("CarFlipCopilot autonomous game: OK\n");
+    res.writeHead(200,{"content-type":"text/plain; charset=utf-8","cache-control":"no-store"});
+    return res.end("CarFlipCopilot autonomous game: OK\\n");
+  }
+  if (req.method === "POST" && req.url === "/telegram/webhook") {
+    if (process.env.TELEGRAM_WEBHOOK_MODE !== "true") return respondJson(res, 503, { error: "webhook_mode_disabled" });
+    if (process.env.TELEGRAM_UPDATE_JOURNAL_ENABLED !== "true" || process.env.TELEGRAM_OUTBOX_WORKER_ENABLED !== "true" || !outboxWorkerStarted || !process.env.TELEGRAM_BOT_KEY || !BOT_TOKEN) {
+      return respondJson(res, 503, { error: "webhook_delivery_not_configured" });
+    }
+    if (!safeSecretEqual(process.env.BACKEND_WEBHOOK_SECRET, req.headers["x-autoflip-worker-secret"])) {
+      return respondJson(res, 401, { error: "unauthorized" });
+    }
+    let update;
+    try {
+      update = await readLimitedJson(req);
+    } catch (error) {
+      return respondJson(res, error.statusCode || 400, { error: error.message === "PAYLOAD_TOO_LARGE" ? "payload_too_large" : "invalid_json" });
+    }
+    if (!update || typeof update !== "object" || !Number.isSafeInteger(update.update_id) || update.update_id < 0 ||
+        (!update.message?.chat?.id && !update.callback_query?.message?.chat?.id)) {
+      return respondJson(res, 400, { error: "invalid_telegram_update" });
+    }
+    try {
+      await processUpdate(update, { webhook: true, propagateErrors: true });
+      return respondJson(res, 200, { ok: true, processed: true });
+    } catch (error) {
+      console.error("TELEGRAM WEBHOOK PROCESSING ERROR:", error?.stack || error?.message || error);
+      return respondJson(res, 503, { error: "update_processing_failed" });
+    }
   }
   res.writeHead(404,{"content-type":"text/plain; charset=utf-8"});
-  res.end("Not found\n");
+  res.end("Not found\\n");
 });
 healthServer.listen(HEALTH_PORT,"0.0.0.0",()=>console.log("Health server listening on port "+HEALTH_PORT));
 
@@ -190,13 +263,24 @@ async function registerBotCommands(){
   }
   return false;
 }
-async function handleMessage(m){
+async function handleMessage(m, updateContext){
   const chat=m?.chat?.id;if(chat==null)return;
   const text=String(m.text||"").trim();
   const command=text.split(/\s/,1)[0].split("@")[0].toLowerCase();
   const controlActions={"🚗 Рынок":"market","🌐 Общий рынок":"pmarket","🚘 Мои объявления":"pmarket_mine","🏠 Гараж":"garage","📅 Сегодня":"day","📋 Контракты":"contracts","🔢 Номера":"plates","📊 Статистика":"stats","🏦 Банк":"finance","🏆 Рейтинг игроков":"leaderboard","📦 Контейнеры":"containers","⚔️ Сражения":"battle","🏁 Уличные дуэли":"duel","🏆 Чемпионат":"championship","🏠 Главное меню":"home","⬅️ В меню":"home"};
-  if(controlActions[text]) return autonomousGame.handleCallback(chat,"ag:"+controlActions[text],m.from?.first_name||"Перекуп",(c,t,extra)=>send(c,t,extra));
-  if(command==="/help") return send(chat,"🧭 AUTOFLIP — ПОМОЩЬ\n\n/start — начать\n/game — открыть игру\n/perekup — открыть игру\n/link КОД — привязать профиль\n/help — эта помощь\n\nИспользуй кнопки внутри игры.",{reply_markup:{inline_keyboard:[[{text:"🎮 Открыть AUTOFLIP",callback_data:"ag:home"}]]}});
+  if(controlActions[text]) return autonomousGame.handleCallback(chat,"ag:"+controlActions[text],m.from?.first_name||"Перекуп",(c,t,extra)=>send(c,t,extra),()=>Promise.resolve(),undefined,updateContext);
+  if(command==="/help") {
+    const helpText="🧭 AUTOFLIP — ПОМОЩЬ\n\n/start — начать\n/game — открыть игру\n/perekup — открыть игру\n/link КОД — привязать профиль\n/help — эта помощь\n\nИспользуй кнопки внутри игры.";
+    const helpMarkup={inline_keyboard:[[{text:"🎮 Открыть AUTOFLIP",callback_data:"ag:home"}]]};
+    if(updateContext && process.env.TELEGRAM_OUTBOX_WORKER_ENABLED==="true"){
+      const delivery=await autonomousGame.enqueueUpdateMessages(chat,updateContext,[{
+        messageKey:"help-response",
+        payload:{text:helpText,extra:{reply_markup:helpMarkup}}
+      }]);
+      if(delivery.queued || delivery.duplicate) return true;
+    }
+    return send(chat,helpText,{reply_markup:helpMarkup});
+  }
   if(command==="/link"){
     const poolPromise=pollStateDb();
     if(!poolPromise){
@@ -206,22 +290,45 @@ async function handleMessage(m){
     return handleTelegramLinkCommand(m,{
       pool,
       send,
+      updateContext,
+      enqueueUpdateMessages:autonomousGame.enqueueUpdateMessages,
       onError:error=>console.error("TELEGRAM ACCOUNT LINK ERROR:",error?.message||error)
     });
   }
   if(command==="/start"||command==="/game"||command==="/perekup"){
-    await tg("sendMessage",{chat_id:chat,text:"🎮 КНОПКИ УПРАВЛЕНИЯ AUTOFLIP\nВыбирай раздел кнопками внизу. Вводить команды вручную не нужно.",reply_markup:{inline_keyboard:[[{text:"🎮 Открыть AUTOFLIP",web_app:{url:"https://autoflip-web-api-test.onrender.com/app"}}]],keyboard:[[{text:"🎮 Открыть AUTOFLIP",web_app:{url:"https://autoflip-web-api-test.onrender.com/app"}}],[{text:"🚗 Рынок"},{text:"🌐 Общий рынок"}],[{text:"🚘 Мои объявления"}],[{text:"🏠 Гараж"}],[{text:"📅 Сегодня"},{text:"📋 Контракты"}],[{text:"🔢 Номера"},{text:"📊 Статистика"}],[{text:"🏦 Банк"},{text:"🏆 Рейтинг игроков"}],[{text:"📦 Контейнеры"}],[{text:"⚔️ Сражения"}],[{text:"🏁 Уличные дуэли"}],[{text:"🏆 Чемпионат"}],[{text:"🏠 Главное меню"}]],resize_keyboard:true,is_persistent:true}});
-    return autonomousGame.handleText(chat,"/perekup",m.from?.first_name||"Перекуп",(c,t,extra)=>send(c,t,extra));
+    const replyKeyboard={
+      keyboard:[
+        [{text:"🎮 Открыть AUTOFLIP",web_app:{url:"https://autoflip-web-api-test.onrender.com/app"}}],
+        [{text:"🚗 Рынок"},{text:"🌐 Общий рынок"}],
+        [{text:"🚘 Мои объявления"}],
+        [{text:"🏠 Гараж"}],
+        [{text:"📅 Сегодня"},{text:"📋 Контракты"}],
+        [{text:"🔢 Номера"},{text:"📊 Статистика"}],
+        [{text:"🏦 Банк"},{text:"🏆 Рейтинг игроков"}],
+        [{text:"📦 Контейнеры"}],
+        [{text:"⚔️ Сражения"}],
+        [{text:"🏁 Уличные дуэли"}],
+        [{text:"🏆 Чемпионат"}],
+        [{text:"🏠 Главное меню"}]
+      ],
+      resize_keyboard:true,
+      is_persistent:true
+    };
+    return autonomousGame.open(
+      chat,m.from?.first_name||"Перекуп",
+      (c,t,extra)=>send(c,t,extra),
+      updateContext,replyKeyboard
+    );
   }
-  return autonomousGame.handleText(chat,text,m.from?.first_name||"Перекуп",(c,t,extra)=>send(c,t,extra));
+  return autonomousGame.handleText(chat,text,m.from?.first_name||"Перекуп",(c,t,extra)=>send(c,t,extra),updateContext);
 }
-async function handleCallback(q, acknowledged=false){
+async function handleCallback(q, acknowledged=false, updateContext){
   const chat=q?.message?.chat?.id,data=String(q?.data||"");if(chat==null)return;
   if(!acknowledged){try{await tg("answerCallbackQuery",{callback_query_id:q.id});}catch{}}
   if(!data.startsWith("ag:"))return;
-  return autonomousGame.handleCallback(chat,data,q.from?.first_name||"Перекуп",(c,t,extra)=>send(c,t,extra),()=>Promise.resolve(),q.id);
+  return autonomousGame.handleCallback(chat,data,q.from?.first_name||"Перекуп",(c,t,extra)=>send(c,t,extra),()=>Promise.resolve(),q.id,updateContext);
 }
-async function processUpdate(update){
+async function processUpdate(update, options = {}){
   if(!update||typeof update!=="object")return false;
   // Сразу убираем индикатор ожидания Telegram, не дожидаясь очереди чата/БД.
   if(update.callback_query?.id){
@@ -229,11 +336,21 @@ async function processUpdate(update){
     catch(e){console.log("CALLBACK ACK WARNING:",e?.message||e);}
   }
   const chat=update.callback_query?.message?.chat?.id??update.message?.chat?.id??"global";
+  let updateContext;
+  if (process.env.TELEGRAM_UPDATE_JOURNAL_ENABLED === "true") {
+    if (!process.env.TELEGRAM_BOT_KEY) throw new Error("TELEGRAM_BOT_KEY is required when update journaling is enabled");
+    if (!Number.isSafeInteger(update.update_id) || update.update_id < 0) throw new Error("Invalid Telegram update_id");
+    updateContext = {
+      botKey: process.env.TELEGRAM_BOT_KEY,
+      updateId: update.update_id,
+      updateKind: update.callback_query ? "callback_query" : "message"
+    };
+  }
   return enqueueChatUpdate(chat,async()=>{
     try{
-      if(update.callback_query)await handleCallback(update.callback_query,true);
-      else if(update.message)await handleMessage(update.message);
-      if(update.update_id!=null){
+      if(update.callback_query)await handleCallback(update.callback_query,true,updateContext);
+      else if(update.message)await handleMessage(update.message,updateContext);
+      if(update.update_id!=null && !options.webhook){
         const next=Math.max(offset,Number(update.update_id)+1);
         offset=next;
         await saveTelegramOffset(next);
@@ -241,6 +358,7 @@ async function processUpdate(update){
       return true;
     }catch(e){
       console.log("UPDATE HANDLER ERROR:",e?.stack||e?.message||e);
+      if (options.propagateErrors) throw e;
       if(chat!=="global"){
         try{await send(chat,"⚠️ Ошибка обработки. Повторяю попытку автоматически.");}
         catch(sendError){console.log("ERROR MESSAGE FAILED:",sendError?.message||sendError);}
@@ -317,6 +435,8 @@ async function loop(){
 }
 async function gracefulShutdown(signal){
   console.log("RENDER SHUTDOWN:",signal);polling=false;
+  if(stopOutboxWorker){try{stopOutboxWorker();}catch(e){}stopOutboxWorker=null;}
+  outboxWorkerStarted=false;
   try{healthServer.close();}catch(e){}
   try{await releaseTelegramPollLock();}catch(e){}
   process.exit(0);
@@ -324,5 +444,36 @@ async function gracefulShutdown(signal){
 process.once("SIGTERM",()=>gracefulShutdown("SIGTERM"));
 process.once("SIGINT",()=>gracefulShutdown("SIGINT"));
 console.log("CarFlipCopilot mode: AUTONOMOUS GAME ONLY");
-autonomousGame.init().then(ok=>console.log("Autonomous game DB:",ok?"ready":"DATABASE_URL missing")).catch(e=>console.log("Autonomous game DB init:",e.message));
-loop();
+autonomousGame.init().then(async ok=>{
+  console.log("Autonomous game DB:",ok?"ready":"DATABASE_URL missing");
+  if(process.env.TELEGRAM_OUTBOX_WORKER_ENABLED==="true"){
+    if(process.env.TELEGRAM_UPDATE_JOURNAL_ENABLED!=="true"||!process.env.TELEGRAM_BOT_KEY||!BOT_TOKEN){
+      console.error("Telegram Outbox worker NOT started: enable update journal and configure bot credentials first.");
+      return;
+    }
+    const poolPromise=pollStateDb();
+    if(!poolPromise){console.error("Telegram Outbox worker NOT started: DATABASE_URL missing.");return;}
+    const pool=await poolPromise;
+    stopOutboxWorker=startTelegramOutboxWorker({
+      pool,
+      botKey:process.env.TELEGRAM_BOT_KEY,
+      sendTelegram:send,
+      intervalMs:Number(process.env.TELEGRAM_OUTBOX_POLL_MS||3000),
+      limit:10,
+      leaseSeconds:120,
+      onError:(error,row)=>console.error("TELEGRAM OUTBOX DELIVERY ERROR:",row?.id||"worker",error?.message||error)
+    });
+    outboxWorkerStarted=true;
+    console.log("Telegram Outbox sender started (opt-in; leased at-least-once delivery).");
+  }
+}).catch(e=>console.log("Autonomous game DB init:",e.message));
+if (process.env.TELEGRAM_WEBHOOK_MODE === "true") {
+  if (process.env.TELEGRAM_UPDATE_JOURNAL_ENABLED !== "true" || process.env.TELEGRAM_OUTBOX_WORKER_ENABLED !== "true" || !process.env.TELEGRAM_BOT_KEY || !process.env.BACKEND_WEBHOOK_SECRET || !BOT_TOKEN) {
+    console.error("Telegram webhook mode requested but required secrets/journaling config is missing; polling remains disabled.");
+  } else {
+    console.log("Telegram delivery mode: authenticated backend webhook; polling disabled.");
+  }
+} else {
+  loop();
+}
+

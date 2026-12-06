@@ -2,7 +2,8 @@ const { Pool } = require("pg");
 const { randomUUID } = require("node:crypto");
 const sandbox = require("./car-sandbox");
 const { syncVehiclePlateRegistry } = require("./vehicle-plate-registry");
-const { listActiveMarketplaceListings, getActiveMarketplaceListing, listMarketplaceListingsForSeller, createMarketplaceListing, cancelMarketplaceListing } = require("./player-marketplace-listings");
+const { ensureTelegramDeliverySchema, claimUpdateInTransaction, enqueueTelegramMessageInTransaction } = require("./telegram-update-store");
+const { listActiveMarketplaceListings, getActiveMarketplaceListing, listMarketplaceListingsForSeller, createMarketplaceListing, createMarketplaceListingInTransaction, cancelMarketplaceListing, cancelMarketplaceListingInTransaction } = require("./player-marketplace-listings");
 
 const VERSION = 2;
 const START_BALANCE = 3000000;
@@ -141,6 +142,50 @@ async function init() {
       processed_at timestamptz NOT NULL DEFAULT now(),
       PRIMARY KEY(chat_id, callback_id)
     );
+    CREATE TABLE IF NOT EXISTS autonomous_telegram_account_links (
+      telegram_user_id text PRIMARY KEY,
+      private_chat_id text NOT NULL UNIQUE,
+      linked_at timestamptz NOT NULL DEFAULT now(),
+      updated_at timestamptz NOT NULL DEFAULT now(),
+      CONSTRAINT autonomous_telegram_account_links_telegram_id_chk CHECK (telegram_user_id ~ '^[1-9][0-9]{0,19}$'),
+      CONSTRAINT autonomous_telegram_account_links_private_chat_chk CHECK (private_chat_id ~ '^[1-9][0-9]{0,19}$')
+    );
+    CREATE TABLE IF NOT EXISTS autonomous_telegram_link_challenges (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      telegram_user_id text NOT NULL,
+      token_hash text NOT NULL UNIQUE,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      expires_at timestamptz NOT NULL,
+      used_at timestamptz,
+      CONSTRAINT autonomous_telegram_link_challenges_telegram_id_chk CHECK (telegram_user_id ~ '^[1-9][0-9]{0,19}$')
+    );
+    CREATE INDEX IF NOT EXISTS autonomous_telegram_link_challenges_user_created_idx
+      ON autonomous_telegram_link_challenges(telegram_user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS autonomous_telegram_link_challenges_expiry_idx
+      ON autonomous_telegram_link_challenges(expires_at) WHERE used_at IS NULL;
+    CREATE TABLE IF NOT EXISTS vehicle_plate_registry (
+      plate text PRIMARY KEY,
+      plate_key text,
+      vehicle_uid uuid,
+      owner_chat_id text,
+      issued_at timestamptz NOT NULL DEFAULT now(),
+      retired_at timestamptz,
+      source text NOT NULL DEFAULT 'application',
+      CONSTRAINT vehicle_plate_registry_plate_not_blank CHECK (length(btrim(plate)) > 0),
+      CONSTRAINT vehicle_plate_registry_retirement_after_issue CHECK (retired_at IS NULL OR retired_at >= issued_at)
+    );
+    ALTER TABLE vehicle_plate_registry ADD COLUMN IF NOT EXISTS plate_key text;
+    ALTER TABLE vehicle_plate_registry ADD COLUMN IF NOT EXISTS vehicle_uid uuid;
+    ALTER TABLE vehicle_plate_registry ADD COLUMN IF NOT EXISTS owner_chat_id text;
+    ALTER TABLE vehicle_plate_registry ADD COLUMN IF NOT EXISTS issued_at timestamptz NOT NULL DEFAULT now();
+    ALTER TABLE vehicle_plate_registry ADD COLUMN IF NOT EXISTS retired_at timestamptz;
+    ALTER TABLE vehicle_plate_registry ADD COLUMN IF NOT EXISTS source text NOT NULL DEFAULT 'application';
+    CREATE UNIQUE INDEX IF NOT EXISTS vehicle_plate_registry_plate_key_uidx
+      ON vehicle_plate_registry(plate_key);
+    CREATE UNIQUE INDEX IF NOT EXISTS vehicle_plate_registry_vehicle_uid_key
+      ON vehicle_plate_registry(vehicle_uid);
+    CREATE INDEX IF NOT EXISTS vehicle_plate_registry_active_owner_idx
+      ON vehicle_plate_registry(owner_chat_id) WHERE retired_at IS NULL;
     CREATE INDEX IF NOT EXISTS autonomous_processed_callbacks_time_idx
       ON autonomous_processed_callbacks(processed_at);
     CREATE INDEX IF NOT EXISTS autonomous_economy_ledger_chat_time_idx
@@ -166,6 +211,7 @@ async function init() {
     END;
     $do$;
   `);
+  await ensureTelegramDeliverySchema(pool);
   return true;
 }
 
@@ -503,13 +549,25 @@ async function save(chat,state) {
     throw e;
   } finally { client.release(); }
 }
-async function withState(chat, firstName, mutate, callbackId) {
+async function withState(chat, firstName, mutate, callbackId, updateContext, outboxFactory) {
   const p=db(); if(!p) throw new Error("DATABASE_URL не настроен");
   const pool=await p;
   const client=await pool.connect();
   try {
     await client.query("BEGIN");
     const r=await client.query("SELECT state FROM autonomous_game_state WHERE chat_id=$1 FOR UPDATE",[String(chat)]);
+    if (updateContext) {
+      const claimed = await claimUpdateInTransaction(client, {
+        botKey: updateContext.botKey,
+        updateId: updateContext.updateId,
+        chatId: chat,
+        updateKind: updateContext.updateKind || "callback_query"
+      });
+      if (!claimed) {
+        await client.query("ROLLBACK");
+        return { state: r.rowCount ? r.rows[0].state : newState(chat, firstName), result: { duplicate: true } };
+      }
+    }
     let state;
     if(r.rowCount) state=r.rows[0].state;
     else {
@@ -520,19 +578,43 @@ async function withState(chat, firstName, mutate, callbackId) {
     state.meta=state.meta||{seed:seedFor(chat),turn:0,createdAt:Date.now(),day:1,plateCycle:0};
     ensureVehiclePlates(state);
     if(callbackId && state.processedCallbacks.includes(String(callbackId))) {
-      await client.query("ROLLBACK");
-      return {state,result:{duplicate:true}};
+      const outboxQueued = await rejectClaimedUpdate(
+        client, updateContext, chat, "callback-duplicate-" + String(callbackId).slice(0, 80),
+        "↩️ Это действие уже было обработано. Состояние игры не изменилось.",
+        { inline_keyboard: [[{ text: "🏠 Главное меню", callback_data: "ag:home" }]] }
+      );
+      return {state,result:{duplicate:true},outboxQueued};
     }
     if(callbackId && !(await claimProcessedCallback(client, chat, callbackId))) {
-      await client.query("ROLLBACK");
-      return {state,result:{duplicate:true}};
+      const outboxQueued = await rejectClaimedUpdate(
+        client, updateContext, chat, "callback-duplicate-" + String(callbackId).slice(0, 80),
+        "↩️ Это действие уже было обработано. Состояние игры не изменилось.",
+        { inline_keyboard: [[{ text: "🏠 Главное меню", callback_data: "ag:home" }]] }
+      );
+      return {state,result:{duplicate:true},outboxQueued};
     }
-    const result=await mutate(state);
+    const result=await mutate(state, client);
     await persistEconomyLedger(client,chat,state);
     await syncVehiclePlateRegistry(client,String(chat),state,createUniqueVehiclePlate);
     await client.query("UPDATE autonomous_game_state SET version=$2,state=$3::jsonb,updated_at=now() WHERE chat_id=$1",[String(chat),VERSION,JSON.stringify(state)]);
+    let outboxQueued = false;
+    if (updateContext && process.env.TELEGRAM_OUTBOX_WORKER_ENABLED === "true" && typeof outboxFactory === "function") {
+      const messages = await outboxFactory({ state, result });
+      if (messages != null && !Array.isArray(messages)) throw new TypeError("outboxFactory must return an array");
+      for (let i = 0; i < (messages || []).length; i++) {
+        const message = messages[i];
+        await enqueueTelegramMessageInTransaction(client, {
+          botKey: updateContext.botKey,
+          updateId: updateContext.updateId,
+          messageKey: message.messageKey || `result-${i}`,
+          chatId: message.chatId == null ? chat : message.chatId,
+          payload: message.payload
+        });
+        outboxQueued = true;
+      }
+    }
     await client.query("COMMIT");
-    return {state,result};
+    return {state,result,outboxQueued};
   } catch(e) {
     await client.query("ROLLBACK").catch(()=>{});
     throw e;
@@ -1007,26 +1089,47 @@ function battleKeyboard(battle,chat) {
     [{text:"📦 Контейнеры",callback_data:"ag:containers"}]
   ]};
 }
-async function createContainerBattle(chat,name,callbackId) {
+async function rejectClaimedUpdate(client, updateContext, chat, messageKey, text, replyMarkup) {
+  if (updateContext && process.env.TELEGRAM_OUTBOX_WORKER_ENABLED === "true") {
+    const payload = { text };
+    if (replyMarkup) payload.extra = { reply_markup: replyMarkup };
+    await enqueueTelegramMessageInTransaction(client, {
+      botKey: updateContext.botKey,
+      updateId: updateContext.updateId,
+      messageKey,
+      chatId: chat,
+      payload
+    });
+    await client.query("COMMIT");
+    return true;
+  }
+  await client.query("ROLLBACK");
+  return false;
+}
+async function createContainerBattle(chat,name,callbackId,updateContext) {
   const p=db(); if(!p) throw new Error("DATABASE_URL не настроен");
   const pool=await p;
   const client=await pool.connect();
   try{
     await client.query("BEGIN");
+    if(updateContext){
+      const claimed=await claimUpdateInTransaction(client,{botKey:updateContext.botKey,updateId:updateContext.updateId,chatId:chat,updateKind:updateContext.updateKind||"callback_query"});
+      if(!claimed){await client.query("ROLLBACK");return {ok:false,reason:"duplicate",duplicate:true};}
+    }
     await client.query("SELECT pg_advisory_xact_lock(834721905)");
     const active=await client.query("SELECT id FROM autonomous_container_battles WHERE status='open' ORDER BY created_at DESC LIMIT 1 FOR UPDATE");
-    if(active.rowCount){await client.query("ROLLBACK");return {ok:false,reason:"exists",battle:await getContainerBattle()};}
+    if(active.rowCount){const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"container-battle-create-rejected","⚠️ Уже есть открытая комната. Можно присоединиться к ней.",{inline_keyboard:[[{text:"📦 Открыть комнату",callback_data:"ag:battle"}]]});return {ok:false,reason:"exists",battle:outboxQueued?null:await getContainerBattle(),outboxQueued};}
     const profile=await client.query("SELECT state FROM autonomous_game_state WHERE chat_id=$1 FOR UPDATE",[String(chat)]);
-    if(!profile.rowCount){await client.query("ROLLBACK");return {ok:false,reason:"no_profile"};}
+    if(!profile.rowCount){const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"container-battle-no-profile","⚠️ Сначала открой игру командой /start.",{inline_keyboard:[[{text:"🏠 Открыть AUTOFLIP",callback_data:"ag:home"}]]});return {ok:false,reason:"no_profile",outboxQueued};}
     const state=profile.rows[0].state;
     state.processedCallbacks=Array.isArray(state.processedCallbacks)?state.processedCallbacks:[];
     if(callbackId && state.processedCallbacks.includes(String(callbackId))){
-      await client.query("ROLLBACK");return {ok:false,reason:"duplicate"};
+      const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"container-battle-callback-duplicate","↩️ Это действие уже было обработано.",{inline_keyboard:[[{text:"📦 Контейнерные битвы",callback_data:"ag:battle"}]]});return {ok:false,reason:"duplicate",outboxQueued};
     }
     if(callbackId && !(await claimProcessedCallback(client,chat,callbackId))){
-      await client.query("ROLLBACK");return {ok:false,reason:"duplicate"};
+      const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"container-battle-callback-duplicate","↩️ Это действие уже было обработано.",{inline_keyboard:[[{text:"📦 Контейнерные битвы",callback_data:"ag:battle"}]]});return {ok:false,reason:"duplicate",outboxQueued};
     }
-    if(Number(state.player?.balance||0)<100000){await client.query("ROLLBACK");return {ok:false,reason:"money"};}
+    if(Number(state.player?.balance||0)<100000){const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"container-battle-create-no-money","❌ Для создания комнаты нужно 100 000 ₽.",{inline_keyboard:[[{text:"🏦 Открыть банк",callback_data:"ag:finance"}]]});return {ok:false,reason:"money",outboxQueued};}
     state.player.balance-=100000;
     state.transactions=Array.isArray(state.transactions)?state.transactions:[];
     state.transactions.unshift({time:Date.now(),kind:"container_battle_entry",amount:-100000,balance:state.player.balance,description:"Взнос в контейнерную битву",profit:0});
@@ -1036,26 +1139,34 @@ async function createContainerBattle(chat,name,callbackId) {
     await syncVehiclePlateRegistry(client,String(chat),state,createUniqueVehiclePlate);
     await client.query("UPDATE autonomous_game_state SET state=$2::jsonb,updated_at=now() WHERE chat_id=$1",[String(chat),JSON.stringify(state)]);
     const r=await client.query("INSERT INTO autonomous_container_battles(status,owner_chat_id,entry_fee,players) VALUES('open',$1,100000,$2::jsonb) RETURNING id,status,owner_chat_id,entry_fee,players,results,created_at",[String(chat),JSON.stringify([{chatId:String(chat),name:String(name||"Перекуп")}])]);
-    await client.query("COMMIT");return {ok:true,battle:r.rows[0]};
+    if(updateContext) await enqueueTelegramMessageInTransaction(client,{
+      botKey:updateContext.botKey,updateId:updateContext.updateId,messageKey:"container-battle-created:"+String(r.rows[0].id),chatId:chat,
+      payload:{text:"✅ Комната контейнерной битвы №"+r.rows[0].id+" создана. Взнос 100 000 ₽ списан. Приглашай других игроков!",extra:{reply_markup:battleKeyboard(r.rows[0],chat)}}
+    });
+    await client.query("COMMIT");return {ok:true,battle:r.rows[0],outboxQueued:Boolean(updateContext)};
   }catch(e){await client.query("ROLLBACK").catch(()=>{});throw e;}finally{client.release();}
 }
-async function joinContainerBattle(chat,name,battleId) {
+async function joinContainerBattle(chat,name,battleId,updateContext) {
   const p=db(); if(!p) throw new Error("DATABASE_URL не настроен");
   const pool=await p;
   const client=await pool.connect();
   try{
     await client.query("BEGIN");
+    if(updateContext){
+      const claimed=await claimUpdateInTransaction(client,{botKey:updateContext.botKey,updateId:updateContext.updateId,chatId:chat,updateKind:updateContext.updateKind||"callback_query"});
+      if(!claimed){await client.query("ROLLBACK");return {ok:false,reason:"duplicate",duplicate:true};}
+    }
     const r=await client.query("SELECT * FROM autonomous_container_battles WHERE id=$1 AND status='open' FOR UPDATE",[Number(battleId)]);
-    if(!r.rowCount){await client.query("ROLLBACK");return {ok:false,reason:"closed"};}
+    if(!r.rowCount){const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"container-battle-join-closed","⚠️ Эта битва уже закрыта.",{inline_keyboard:[[{text:"📦 Открыть битвы",callback_data:"ag:battle"}]]});return {ok:false,reason:"closed",outboxQueued};}
     const battle=r.rows[0], players=Array.isArray(battle.players)?battle.players:[];
-    if(players.some(x=>String(x.chatId)===String(chat))){await client.query("ROLLBACK");return {ok:false,reason:"joined",battle};}
-    if(players.length>=10){await client.query("ROLLBACK");return {ok:false,reason:"full"};}
+    if(players.some(x=>String(x.chatId)===String(chat))){const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"container-battle-already-joined","ℹ️ Ты уже участвуешь в этой битве.",battleKeyboard(battle,chat));return {ok:false,reason:"joined",battle:outboxQueued?null:battle,outboxQueued};}
+    if(players.length>=10){const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"container-battle-full","⚠️ В комнате уже максимальное число участников.",battleKeyboard(battle,chat));return {ok:false,reason:"full",outboxQueued};}
     const active=await client.query("SELECT id FROM autonomous_container_battles WHERE status='open' AND players @> $1::jsonb LIMIT 1",[JSON.stringify([{chatId:String(chat)}])]);
-    if(active.rowCount){await client.query("ROLLBACK");return {ok:false,reason:"other_room"};}
+    if(active.rowCount){const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"container-battle-other-room","⚠️ Ты уже состоишь в другой открытой комнате.",{inline_keyboard:[[{text:"📦 Моя битва",callback_data:"ag:battle_results"}]]});return {ok:false,reason:"other_room",outboxQueued};}
     const charge=await client.query("SELECT state FROM autonomous_game_state WHERE chat_id=$1 FOR UPDATE",[String(chat)]);
-    if(!charge.rowCount){await client.query("ROLLBACK");return {ok:false,reason:"no_profile"};}
+    if(!charge.rowCount){const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"container-battle-no-profile","⚠️ Сначала открой игру командой /start.",{inline_keyboard:[[{text:"🏠 Открыть AUTOFLIP",callback_data:"ag:home"}]]});return {ok:false,reason:"no_profile",outboxQueued};}
     const state=charge.rows[0].state;
-    if(Number(state.player?.balance||0)<Number(battle.entry_fee)){await client.query("ROLLBACK");return {ok:false,reason:"money"};}
+    if(Number(state.player?.balance||0)<Number(battle.entry_fee)){const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"container-battle-join-no-money","❌ Недостаточно средств для вступления. Нужно "+fmt(battle.entry_fee)+".",{inline_keyboard:[[{text:"🏦 Открыть банк",callback_data:"ag:finance"}]]});return {ok:false,reason:"money",outboxQueued};}
     state.player.balance-=Number(battle.entry_fee);
     state.transactions=Array.isArray(state.transactions)?state.transactions:[];
     state.transactions.unshift({time:Date.now(),kind:"container_battle_entry",amount:-Number(battle.entry_fee),balance:state.player.balance,description:"Взнос в контейнерную битву #"+battle.id,profit:0});
@@ -1065,29 +1176,39 @@ async function joinContainerBattle(chat,name,battleId) {
     await client.query("UPDATE autonomous_game_state SET state=$2::jsonb,updated_at=now() WHERE chat_id=$1",[String(chat),JSON.stringify(state)]);
     players.push({chatId:String(chat),name:String(name||"Перекуп")});
     const upd=await client.query("UPDATE autonomous_container_battles SET players=$2::jsonb WHERE id=$1 RETURNING id,status,owner_chat_id,entry_fee,players,results,created_at",[battle.id,JSON.stringify(players)]);
-    await client.query("COMMIT");return {ok:true,battle:upd.rows[0]};
+    if(updateContext) await enqueueTelegramMessageInTransaction(client,{
+      botKey:updateContext.botKey,updateId:updateContext.updateId,messageKey:"container-battle-joined:"+String(battle.id),chatId:chat,
+      payload:{text:"⚔️ Ты вступил в битву №"+battle.id+". Взнос "+fmt(battle.entry_fee)+" списан.",extra:{reply_markup:battleKeyboard(upd.rows[0],chat)}}
+    });
+    await client.query("COMMIT");return {ok:true,battle:upd.rows[0],outboxQueued:Boolean(updateContext)};
   }catch(e){await client.query("ROLLBACK").catch(()=>{});throw e;}finally{client.release();}
 }
-async function startContainerBattle(chat,battleId) {
+async function startContainerBattle(chat,battleId,updateContext) {
   const p=db(); if(!p) throw new Error("DATABASE_URL не настроен");
   const pool=await p;
   const client=await pool.connect();
   try{
     await client.query("BEGIN");
+    if(updateContext){
+      const claimed=await claimUpdateInTransaction(client,{botKey:updateContext.botKey,updateId:updateContext.updateId,chatId:chat,updateKind:updateContext.updateKind||"callback_query"});
+      if(!claimed){await client.query("ROLLBACK");return {ok:false,reason:"duplicate",duplicate:true};}
+    }
     const r=await client.query("SELECT * FROM autonomous_container_battles WHERE id=$1 AND status='open' FOR UPDATE",[Number(battleId)]);
-    if(!r.rowCount){await client.query("ROLLBACK");return {ok:false,reason:"closed"};}
+    if(!r.rowCount){const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"container-battle-start-closed","⚠️ Эта битва уже закрыта.",{inline_keyboard:[[{text:"📦 Открыть битвы",callback_data:"ag:battle"}]]});return {ok:false,reason:"closed",outboxQueued};}
     const battle=r.rows[0], players=Array.isArray(battle.players)?battle.players:[];
-    if(String(battle.owner_chat_id)!==String(chat)){await client.query("ROLLBACK");return {ok:false,reason:"owner"};}
-    if(players.length<2){await client.query("ROLLBACK");return {ok:false,reason:"few"};}
+    if(String(battle.owner_chat_id)!==String(chat)){const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"container-battle-start-not-owner","⚠️ Начать битву может только её создатель.",battleKeyboard(battle,chat));return {ok:false,reason:"owner",outboxQueued};}
+    if(players.length<2){const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"container-battle-start-few-players","⚠️ Для начала битвы нужны минимум два участника.",battleKeyboard(battle,chat));return {ok:false,reason:"few",outboxQueued};}
+    const playerIds=players.map(x=>String(x.chatId)).sort();
+    const locked=await client.query("SELECT chat_id,state FROM autonomous_game_state WHERE chat_id=ANY($1::text[]) ORDER BY chat_id FOR UPDATE",[playerIds]);
+    const states=new Map(locked.rows.map(x=>[String(x.chat_id),x.state]));
+    if(playerIds.some(id=>!states.has(id))){const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"container-battle-start-profile-missing","⚠️ Не удалось найти профиль одного из участников. Битва не запущена.",battleKeyboard(battle,chat));return {ok:false,reason:"no_profile",outboxQueued};}
     const poolMoney=players.length*Number(battle.entry_fee), payout=Math.floor(poolMoney*.9);
     const ranked=players.map(x=>({...x,score:Math.random()})).sort((a,b)=>b.score-a.score);
     const results=ranked.map((x,i)=>({...x,rank:i+1,reward:i===0?Math.floor(payout*(players.length===2?.65:.55)):i===1?Math.floor(payout*(players.length===2?.35:.30)):i===2?Math.floor(payout*.15):0}));
     let paid=0;
     for(const result of results){
       if(!result.reward)continue;
-      const stateRow=await client.query("SELECT state FROM autonomous_game_state WHERE chat_id=$1 FOR UPDATE",[String(result.chatId)]);
-      if(!stateRow.rowCount)continue;
-      const state=stateRow.rows[0].state;
+      const state=states.get(String(result.chatId));
       state.player.balance=Number(state.player.balance||0)+result.reward;
       state.transactions=Array.isArray(state.transactions)?state.transactions:[];
       state.transactions.unshift({time:Date.now(),kind:"container_battle_prize",amount:result.reward,balance:state.player.balance,description:"Награда за "+result.rank+" место в битве #"+battle.id,profit:0});
@@ -1098,7 +1219,20 @@ async function startContainerBattle(chat,battleId) {
       paid+=result.reward;
     }
     const upd=await client.query("UPDATE autonomous_container_battles SET status='finished',results=$2::jsonb,finished_at=now() WHERE id=$1 RETURNING id,status,owner_chat_id,entry_fee,players,results,created_at,finished_at",[battle.id,JSON.stringify(results)]);
-    await client.query("COMMIT");return {ok:true,battle:upd.rows[0],paid};
+    if(updateContext){
+      const standings=results.slice().sort((a,b)=>a.rank-b.rank).map(x=>x.rank+". "+x.name+" — "+fmt(x.reward)).join("\\n");
+      const keyboard=battleKeyboard(upd.rows[0],chat);
+      for(const result of results){
+        const own="Твоё место: "+result.rank+" из "+results.length+". Награда: "+fmt(result.reward)+".";
+        await enqueueTelegramMessageInTransaction(client,{
+          botKey:updateContext.botKey,updateId:updateContext.updateId,
+          messageKey:"container-battle-result:"+String(battle.id)+":"+String(result.chatId),
+          chatId:result.chatId,
+          payload:{text:"🏁 БИТВА №"+battle.id+" ЗАВЕРШЕНА\\n"+own+"\\n\\nИТОГИ\\n"+standings+"\\n\\nНаграды уже учтены в игровом балансе.",extra:{reply_markup:battleKeyboard(upd.rows[0],result.chatId)}}
+        });
+      }
+    }
+    await client.query("COMMIT");return {ok:true,battle:upd.rows[0],paid,outboxQueued:Boolean(updateContext)};
   }catch(e){await client.query("ROLLBACK").catch(()=>{});throw e;}finally{client.release();}
 }
 
@@ -1145,25 +1279,33 @@ function streetDuelKeyboard(duel,chat,state){
   const rows=(state?.garage||[]).map(c=>[{text:"🚘 Вызвать: "+c.model+" · "+fmt(STREET_DUEL_STAKE),callback_data:"ag:duel_create:"+c.id}]);
   return {inline_keyboard:[...rows,[{text:"🔄 Обновить",callback_data:"ag:duel"}],[{text:"⬅️ Главное меню",callback_data:"ag:home"}]]};
 }
-async function createStreetDuel(chat,name,carId,callbackId){
+async function createStreetDuel(chat,name,carId,callbackId,updateContext){
   const p=db();if(!p)throw new Error("DATABASE_URL не настроен");const pool=await p;const client=await pool.connect();
   try{
-    await client.query("BEGIN");await client.query("SELECT pg_advisory_xact_lock(834721906)");
+    await client.query("BEGIN");
+    if(updateContext){
+      const claimed=await claimUpdateInTransaction(client,{
+        botKey:updateContext.botKey,updateId:updateContext.updateId,
+        chatId:chat,updateKind:updateContext.updateKind||"callback_query"
+      });
+      if(!claimed){await client.query("ROLLBACK");return {ok:false,reason:"duplicate",duplicate:true};}
+    }
+    await client.query("SELECT pg_advisory_xact_lock(834721906)");
     const active=await client.query("SELECT id FROM autonomous_street_duels WHERE status='open' ORDER BY created_at DESC LIMIT 1 FOR UPDATE");
-    if(active.rowCount){await client.query("ROLLBACK");return {ok:false,reason:"exists",duel:await getOpenStreetDuel()};}
+    if(active.rowCount){const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"street-duel-create-exists","⚠️ Уже есть открытый вызов. Дождись его завершения.",{inline_keyboard:[[{text:"🏁 Открыть уличные дуэли",callback_data:"ag:duel"}]]});return {ok:false,reason:"exists",duel:outboxQueued?null:await getOpenStreetDuel(),outboxQueued};}
     const pr=await client.query("SELECT state FROM autonomous_game_state WHERE chat_id=$1 FOR UPDATE",[String(chat)]);
-    if(!pr.rowCount){await client.query("ROLLBACK");return {ok:false,reason:"no_profile"};}
+    if(!pr.rowCount){const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"street-duel-no-profile","⚠️ Сначала открой игру командой /start.",{inline_keyboard:[[{text:"🏠 Открыть AUTOFLIP",callback_data:"ag:home"}]]});return {ok:false,reason:"no_profile",outboxQueued};}
     const state=pr.rows[0].state;ensureVehiclePlates(state);
     state.processedCallbacks=Array.isArray(state.processedCallbacks)?state.processedCallbacks:[];
     if(callbackId&&state.processedCallbacks.includes(String(callbackId))){
-      await client.query("ROLLBACK");return {ok:false,reason:"duplicate"};
+      const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"street-duel-callback-duplicate","↩️ Этот вызов уже был обработан.",{inline_keyboard:[[{text:"🏁 Открыть уличные дуэли",callback_data:"ag:duel"}]]});return {ok:false,reason:"duplicate",outboxQueued};
     }
     if(callbackId && !(await claimProcessedCallback(client,chat,callbackId))){
-      await client.query("ROLLBACK");return {ok:false,reason:"duplicate"};
+      const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"street-duel-callback-duplicate","↩️ Этот вызов уже был обработан.",{inline_keyboard:[[{text:"🏁 Открыть уличные дуэли",callback_data:"ag:duel"}]]});return {ok:false,reason:"duplicate",outboxQueued};
     }
     const car=(state.garage||[]).find(x=>String(x.id)===String(carId));
-    if(!car){await client.query("ROLLBACK");return {ok:false,reason:"car"};}
-    if(Number(state.player?.balance||0)<STREET_DUEL_STAKE){await client.query("ROLLBACK");return {ok:false,reason:"money"};}
+    if(!car){const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"street-duel-create-no-car","⚠️ Эта машина уже не находится в гараже.",{inline_keyboard:[[{text:"🏠 Открыть гараж",callback_data:"ag:garage"}]]});return {ok:false,reason:"car",outboxQueued};}
+    if(Number(state.player?.balance||0)<STREET_DUEL_STAKE){const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"street-duel-create-no-money","❌ Для вызова нужно "+fmt(STREET_DUEL_STAKE)+".",{inline_keyboard:[[{text:"🏦 Открыть банк",callback_data:"ag:finance"}]]});return {ok:false,reason:"money",outboxQueued};}
     const power=streetDuelPower(car);
     if(callbackId){state.processedCallbacks.push(String(callbackId));state.processedCallbacks=state.processedCallbacks.slice(-100);}
     addTx(state,"street_duel_entry",-STREET_DUEL_STAKE,"Взнос в уличную дуэль");
@@ -1172,45 +1314,84 @@ async function createStreetDuel(chat,name,carId,callbackId){
     await persistEconomyLedger(client,chat,state);
     await syncVehiclePlateRegistry(client,String(chat),state,createUniqueVehiclePlate);
     await client.query("UPDATE autonomous_game_state SET state=$2::jsonb,updated_at=now() WHERE chat_id=$1",[String(chat),JSON.stringify(state)]);
-    await client.query("COMMIT");return {ok:true,duel:r.rows[0]};
+    if(updateContext){
+      await enqueueTelegramMessageInTransaction(client,{
+        botKey:updateContext.botKey,updateId:updateContext.updateId,
+        messageKey:"street-duel-created:"+String(r.rows[0].id),
+        chatId:chat,
+        payload:{
+          text:"🏁 Вызов создан! "+fmt(STREET_DUEL_STAKE)+" списаны и зарезервированы.",
+          extra:{reply_markup:streetDuelKeyboard(r.rows[0],chat,state)}
+        }
+      });
+    }
+    await client.query("COMMIT");return {ok:true,duel:r.rows[0],outboxQueued:Boolean(updateContext)};
   }catch(e){await client.query("ROLLBACK").catch(()=>{});throw e;}finally{client.release();}
 }
 
-async function cancelStreetDuel(chat,duelId){
+async function cancelStreetDuel(chat,duelId,updateContext){
   const p=db();if(!p)throw new Error("DATABASE_URL не настроен");const pool=await p;const client=await pool.connect();
   try{
     await client.query("BEGIN");
+    if(updateContext){
+      const claimed=await claimUpdateInTransaction(client,{
+        botKey:updateContext.botKey,updateId:updateContext.updateId,
+        chatId:chat,updateKind:updateContext.updateKind||"callback_query"
+      });
+      if(!claimed){await client.query("ROLLBACK");return {ok:false,reason:"duplicate",duplicate:true};}
+    }
     const dr=await client.query("SELECT * FROM autonomous_street_duels WHERE id=$1 AND status='open' FOR UPDATE",[Number(duelId)]);
-    if(!dr.rowCount){await client.query("ROLLBACK");return {ok:false,reason:"closed"};}
+    if(!dr.rowCount){const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"street-duel-cancel-or-join-closed","⚠️ Этот вызов уже закрыт.",{inline_keyboard:[[{text:"🏁 Открыть уличные дуэли",callback_data:"ag:duel"}]]});return {ok:false,reason:"closed",outboxQueued};}
     const duel=dr.rows[0];
-    if(String(duel.challenger_chat_id)!==String(chat)){await client.query("ROLLBACK");return {ok:false,reason:"owner"};}
+    if(String(duel.challenger_chat_id)!==String(chat)){const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"street-duel-cancel-not-owner","⚠️ Отменить вызов может только его создатель.",{inline_keyboard:[[{text:"🏁 Открыть уличные дуэли",callback_data:"ag:duel"}]]});return {ok:false,reason:"owner",outboxQueued};}
     const pr=await client.query("SELECT state FROM autonomous_game_state WHERE chat_id=$1 FOR UPDATE",[String(chat)]);
-    if(!pr.rowCount){await client.query("ROLLBACK");return {ok:false,reason:"no_profile"};}
+    if(!pr.rowCount){const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"street-duel-cancel-no-profile","⚠️ Сначала открой игру командой /start.",{inline_keyboard:[[{text:"🏠 Открыть AUTOFLIP",callback_data:"ag:home"}]]});return {ok:false,reason:"no_profile",outboxQueued};}
     const state=pr.rows[0].state;
     addTx(state,"street_duel_refund",Number(duel.stake),"Возврат ставки за отмену дуэли №"+duel.id);
     await persistEconomyLedger(client,chat,state);
     await syncVehiclePlateRegistry(client,String(chat),state,createUniqueVehiclePlate);
     await client.query("UPDATE autonomous_game_state SET state=$2::jsonb,updated_at=now() WHERE chat_id=$1",[String(chat),JSON.stringify(state)]);
     const upd=await client.query("UPDATE autonomous_street_duels SET status='cancelled',result=$2::jsonb,finished_at=now() WHERE id=$1 RETURNING *",[duel.id,JSON.stringify({winnerName:"Вызов отменён",payout:Number(duel.stake),fee:0})]);
-    await client.query("COMMIT");return {ok:true,duel:upd.rows[0]};
+    if(updateContext){
+      await enqueueTelegramMessageInTransaction(client,{
+        botKey:updateContext.botKey,updateId:updateContext.updateId,
+        messageKey:"street-duel-cancelled:"+String(duel.id),
+        chatId:chat,
+        payload:{
+          text:"✅ Вызов отменён. Ставка "+fmt(duel.stake)+" возвращена.",
+          extra:{reply_markup:{inline_keyboard:[
+            [{text:"🔄 Открыть уличные дуэли",callback_data:"ag:duel"}],
+            [{text:"⬅️ Главное меню",callback_data:"ag:home"}]
+          ]}}
+        }
+      });
+    }
+    await client.query("COMMIT");return {ok:true,duel:upd.rows[0],outboxQueued:Boolean(updateContext)};
   }catch(e){await client.query("ROLLBACK").catch(()=>{});throw e;}finally{client.release();}
 }
-async function joinStreetDuel(chat,name,duelId){
+async function joinStreetDuel(chat,name,duelId,updateContext){
   const p=db();if(!p)throw new Error("DATABASE_URL не настроен");const pool=await p;const client=await pool.connect();
   try{
     await client.query("BEGIN");
+    if(updateContext){
+      const claimed=await claimUpdateInTransaction(client,{
+        botKey:updateContext.botKey,updateId:updateContext.updateId,
+        chatId:chat,updateKind:updateContext.updateKind||"callback_query"
+      });
+      if(!claimed){await client.query("ROLLBACK");return {ok:false,reason:"duplicate",duplicate:true};}
+    }
     const dr=await client.query("SELECT * FROM autonomous_street_duels WHERE id=$1 AND status='open' FOR UPDATE",[Number(duelId)]);
-    if(!dr.rowCount){await client.query("ROLLBACK");return {ok:false,reason:"closed"};}
+    if(!dr.rowCount){const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"street-duel-join-closed","⚠️ Этот вызов уже завершён.",{inline_keyboard:[[{text:"🏁 Открыть уличные дуэли",callback_data:"ag:duel"}]]});return {ok:false,reason:"closed",outboxQueued};}
     const duel=dr.rows[0];
-    if(String(duel.challenger_chat_id)===String(chat)){await client.query("ROLLBACK");return {ok:false,reason:"self"};}
+    if(String(duel.challenger_chat_id)===String(chat)){const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"street-duel-join-self","⚠️ Нельзя принять собственный вызов.",{inline_keyboard:[[{text:"🏁 Открыть уличные дуэли",callback_data:"ag:duel"}]]});return {ok:false,reason:"self",outboxQueued};}
     const ids=[String(duel.challenger_chat_id),String(chat)].sort();
     const pr=await client.query("SELECT chat_id,state FROM autonomous_game_state WHERE chat_id=ANY($1::text[]) ORDER BY chat_id FOR UPDATE",[ids]);
     const states=new Map(pr.rows.map(x=>[String(x.chat_id),x.state]));
     const challenger=states.get(String(duel.challenger_chat_id)),opponent=states.get(String(chat));
-    if(!challenger||!opponent){await client.query("ROLLBACK");return {ok:false,reason:"no_profile"};}
+    if(!challenger||!opponent){const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"street-duel-join-no-profile","⚠️ Не удалось найти профиль одного из игроков. Обнови игру и попробуй снова.",{inline_keyboard:[[{text:"🏁 Открыть уличные дуэли",callback_data:"ag:duel"}]]});return {ok:false,reason:"no_profile",outboxQueued};}
     ensureVehiclePlates(challenger);ensureVehiclePlates(opponent);
-    if(!Array.isArray(opponent.garage)||!opponent.garage.length){await client.query("ROLLBACK");return {ok:false,reason:"no_car"};}
-    if(Number(opponent.player?.balance||0)<Number(duel.stake)){await client.query("ROLLBACK");return {ok:false,reason:"money"};}
+    if(!Array.isArray(opponent.garage)||!opponent.garage.length){const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"street-duel-join-no-car","⚠️ В гараже нет автомобиля для гонки.",{inline_keyboard:[[{text:"🏠 Открыть гараж",callback_data:"ag:garage"}]]});return {ok:false,reason:"no_car",outboxQueued};}
+    if(Number(opponent.player?.balance||0)<Number(duel.stake)){const outboxQueued=await rejectClaimedUpdate(client,updateContext,chat,"street-duel-join-no-money","❌ Недостаточно денег для ставки "+fmt(duel.stake)+".",{inline_keyboard:[[{text:"🏦 Открыть банк",callback_data:"ag:finance"}]]});return {ok:false,reason:"money",outboxQueued};}
     const opponentCar=opponent.garage.slice().sort((a,b)=>streetDuelPower(b)-streetDuelPower(a))[0];
     const opponentPower=streetDuelPower(opponentCar);
     addTx(opponent,"street_duel_entry",-Number(duel.stake),"Взнос в уличную дуэль №"+duel.id);
@@ -1236,7 +1417,27 @@ async function joinStreetDuel(chat,name,duelId){
     await client.query("UPDATE autonomous_game_state SET state=$2::jsonb,updated_at=now() WHERE chat_id=$1",[String(chat),JSON.stringify(opponent)]);
     const result={winnerChat,winnerName,payout,fee,powerDifference:Math.abs(Number(duel.challenger_power||0)-Number(opponentPower||0)),challengerRoll:Math.round(challengerRoll),opponentRoll:Math.round(opponentRoll),draw};
     const upd=await client.query("UPDATE autonomous_street_duels SET status='finished',opponent_chat_id=$2,opponent_name=$3,opponent_car=$4::jsonb,opponent_power=$5,result=$6::jsonb,finished_at=now() WHERE id=$1 RETURNING *",[duel.id,String(chat),String(name||"Соперник"),JSON.stringify(opponentCar),opponentPower,JSON.stringify(result)]);
-    await client.query("COMMIT");return {ok:true,duel:upd.rows[0],result};
+    if(updateContext){
+      const outcome=draw?"🤝 НИЧЬЯ":(winnerChat===String(duel.challenger_chat_id)?"🏆 ПОБЕДИЛ СОЗДАТЕЛЬ ВЫЗОВА":"🏆 ПОБЕДИЛ СОПЕРНИК");
+      const summary="🏁 Уличная дуэль №"+duel.id+" завершена.\\n"+outcome+"\\nВыплата победителю: "+fmt(payout)+"\\nКомиссия: "+fmt(fee)+".";
+      const keyboard={inline_keyboard:[
+        [{text:"🏁 Уличные дуэли",callback_data:"ag:duel"}],
+        [{text:"⬅️ Главное меню",callback_data:"ag:home"}]
+      ]};
+      await enqueueTelegramMessageInTransaction(client,{
+        botKey:updateContext.botKey,updateId:updateContext.updateId,
+        messageKey:"street-duel-result:challenger:"+String(duel.id),
+        chatId:duel.challenger_chat_id,
+        payload:{text:summary,extra:{reply_markup:keyboard}}
+      });
+      await enqueueTelegramMessageInTransaction(client,{
+        botKey:updateContext.botKey,updateId:updateContext.updateId,
+        messageKey:"street-duel-result:opponent:"+String(duel.id),
+        chatId:chat,
+        payload:{text:summary,extra:{reply_markup:keyboard}}
+      });
+    }
+    await client.query("COMMIT");return {ok:true,duel:upd.rows[0],result,outboxQueued:Boolean(updateContext)};
   }catch(e){await client.query("ROLLBACK").catch(()=>{});throw e;}finally{client.release();}
 }
 function containerText(state) {
@@ -1428,9 +1629,97 @@ async function screen(sendFn,chat,state,text,markup) {
   return send(sendFn,chat,body,keyboard);
 }
 
-async function open(chat, firstName, sendFn) {
-  const state=await load(chat,firstName);
-  return screen(sendFn,chat,state,mainText(state),menu());
+async function enqueueUpdateMessages(chat, updateContext, messages) {
+  if (!updateContext || process.env.TELEGRAM_OUTBOX_WORKER_ENABLED !== "true") {
+    return { queued: false, duplicate: false };
+  }
+  if (!Array.isArray(messages)) throw new TypeError("messages must be an array");
+  const p = db();
+  if (!p) throw new Error("DATABASE_URL не настроен");
+  const pool = await p;
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const claimed = await claimUpdateInTransaction(client, {
+      botKey: updateContext.botKey,
+      updateId: updateContext.updateId,
+      chatId: chat,
+      updateKind: updateContext.updateKind || "message"
+    });
+    if (!claimed) {
+      await client.query("ROLLBACK");
+      return { queued: false, duplicate: true };
+    }
+    for (let i = 0; i < messages.length; i++) {
+      const message = messages[i];
+      await enqueueTelegramMessageInTransaction(client, {
+        botKey: updateContext.botKey,
+        updateId: updateContext.updateId,
+        messageKey: message.messageKey || `result-${i}`,
+        chatId: message.chatId == null ? chat : message.chatId,
+        payload: message.payload
+      });
+    }
+    await client.query("COMMIT");
+    return { queued: messages.length > 0, duplicate: false };
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+async function renderWithUpdateOutbox(chat, updateContext, sendFn, render, messagePrefix) {
+  if (!updateContext || process.env.TELEGRAM_OUTBOX_WORKER_ENABLED !== "true") {
+    return render(sendFn);
+  }
+  const collected = [];
+  const collectSend = async (targetChat, text, extra) => {
+    let safeText = String(text ?? "");
+    if (!safeText.trim() && extra?.photo_url) safeText = "🚘 Фото автомобиля";
+    collected.push({ chatId: targetChat == null ? chat : targetChat, text: safeText, extra });
+    return true;
+  };
+  const result = await render(collectSend);
+  if (!collected.length) return result;
+  const messages = collected.map((item, index) => ({
+    messageKey: messagePrefix + "-" + String(index + 1),
+    chatId: item.chatId,
+    payload: item.extra ? { text: item.text, extra: item.extra } : { text: item.text }
+  }));
+  const delivery = await enqueueUpdateMessages(chat, updateContext, messages);
+  if (delivery.queued || delivery.duplicate) return result ?? true;
+  return render(sendFn);
+}
+
+async function open(chat, firstName, sendFn, updateContext, replyKeyboard) {
+  const keyboardText = "🎮 КНОПКИ УПРАВЛЕНИЯ AUTOFLIP\nВыбирай раздел кнопками внизу. Вводить команды вручную не нужно.";
+  if (updateContext && process.env.TELEGRAM_OUTBOX_WORKER_ENABLED === "true") {
+    const run = await withState(chat, firstName, state => ({
+      text: mainText(state),
+      markup: menu()
+    }), undefined, updateContext, ({ result }) => {
+      const messages = [];
+      if (replyKeyboard) {
+        messages.push({
+          messageKey: "start-reply-keyboard",
+          payload: { text: keyboardText, extra: { reply_markup: replyKeyboard } }
+        });
+      }
+      messages.push({
+        messageKey: "game-home-screen",
+        payload: { text: result.text, extra: { reply_markup: result.markup } }
+      });
+      return messages;
+    });
+    if (run.result?.duplicate || run.outboxQueued) return true;
+    if (replyKeyboard) await sendFn(chat, keyboardText, { reply_markup: replyKeyboard });
+    return screen(sendFn, chat, run.state, run.result.text, run.result.markup);
+  }
+  const state = await load(chat, firstName);
+  if (replyKeyboard) await sendFn(chat, keyboardText, { reply_markup: replyKeyboard });
+  return screen(sendFn, chat, state, mainText(state), menu());
 }
 
 async function leaderboardText(chat) {
@@ -1518,7 +1807,7 @@ async function streetDuelChampionshipText(chat){
   lines.push("Участников сезона: "+rows.length);
   return "🏆 ЧЕМПИОНАТ AUTOFLIP\nСезон: "+month+"\n\n"+lines.join("\n");
 }
-async function handleText(chat,text,firstName,sendFn) {
+async function handleText(chat,text,firstName,sendFn,updateContext) {
   const raw=String(text||"").trim();
   if(raw!=="/perekup" && raw!=="🎮 Автономная игра" && raw!=="🚗 Симулятор Перекупа") {
     const pendingState = await load(chat, firstName);
@@ -1526,39 +1815,91 @@ async function handleText(chat,text,firstName,sendFn) {
     if (pendingListing?.vehicleId) {
       const askingPrice = parseMarketplacePrice(raw);
       if (askingPrice === null) {
-        await sendFn(chat, "⚠️ Неверная цена. Отправь целое число от 1 до 1 000 000 000 000 без букв и знаков. Например: 850000.", {
-          reply_markup: { inline_keyboard: [[{ text: "❌ Отмена", callback_data: "ag:pmarket_cancel_pending" }]] }
-        });
+        const text = "⚠️ Неверная цена. Отправь целое число от 1 до 1 000 000 000 000 без букв и знаков. Например: 850000.";
+        const extra = { reply_markup: { inline_keyboard: [[{ text: "❌ Отмена", callback_data: "ag:pmarket_cancel_pending" }]] } };
+        if (updateContext && process.env.TELEGRAM_OUTBOX_WORKER_ENABLED === "true") {
+          const delivery = await enqueueUpdateMessages(chat, updateContext, [{
+            messageKey: "marketplace-invalid-price",
+            payload: { text, extra }
+          }]);
+          if (delivery.queued || delivery.duplicate) return true;
+        }
+        await sendFn(chat, text, extra);
         return true;
       }
       try {
-        const p = db();
-        if (!p) throw new Error("DATABASE_UNAVAILABLE");
-        const result = await createMarketplaceListing(await p, {
-          sellerChatId: String(chat), vehicleId: String(pendingListing.vehicleId),
-          askingPrice, expiresInHours: 168
+        const run = await withState(chat, firstName, async (state, client) => {
+          if (String(state.pendingMarketplaceListing?.vehicleId || "") !== String(pendingListing.vehicleId)) {
+            return { ok: false, reason: "stale" };
+          }
+          try {
+            const created = await createMarketplaceListingInTransaction(client, state, {
+              sellerChatId: String(chat),
+              vehicleId: String(pendingListing.vehicleId),
+              askingPrice,
+              expiresInHours: 168
+            });
+            state.pendingMarketplaceListing = null;
+            return { ok: true, listing: created.listing, model: pendingListing.model };
+          } catch (error) {
+            if (error?.code === "ALREADY_LISTED") {
+              state.pendingMarketplaceListing = null;
+              return { ok: false, reason: "already_listed" };
+            }
+            if (["REGISTRY_NOT_READY", "REGISTRY_OWNERSHIP_MISMATCH", "VEHICLE_NOT_OWNED"].includes(error?.code)) {
+              return { ok: false, reason: error.code };
+            }
+            throw error;
+          }
+        }, undefined, updateContext, ({ result }) => {
+          let text;
+          let extra;
+          if (result?.ok) {
+            text = "✅ АВТОМОБИЛЬ ВЫСТАВЛЕН НА ОБЩИЙ РЫНОК\\n\\n🚘 " + result.model +
+              "\\n💰 Цена: " + fmt(result.listing.asking_price) +
+              "\\n⌛ Срок: 7 дней\\n\\nДеньги не списаны. Автомобиль заблокирован от продажи и изменений до снятия объявления.";
+            extra = { reply_markup: { inline_keyboard: [[{ text: "📋 Мои объявления", callback_data: "ag:pmarket_mine" }], [{ text: "🌐 Общий рынок", callback_data: "ag:pmarket:0" }]] } };
+          } else if (result?.reason === "already_listed") {
+            text = "⚠️ Этот автомобиль уже выставлен. Открой раздел «Мои объявления».";
+            extra = { reply_markup: { inline_keyboard: [[{ text: "📋 Мои объявления", callback_data: "ag:pmarket_mine" }]] } };
+          } else {
+            const message = result?.reason === "REGISTRY_NOT_READY" || result?.reason === "REGISTRY_OWNERSHIP_MISMATCH"
+              ? "Не удалось подтвердить глобальный номер и владельца автомобиля. Объявление не создано."
+              : result?.reason === "VEHICLE_NOT_OWNED" ? "Автомобиль больше не находится в твоём гараже."
+              : "Состояние выставления изменилось. Открой мои автомобили и попробуй снова.";
+            text = "⚠️ " + message;
+            extra = { reply_markup: { inline_keyboard: [[{ text: "❌ Отмена", callback_data: "ag:pmarket_cancel_pending" }]] } };
+          }
+          return [{ messageKey: "marketplace-listing-result", payload: { text, extra } }];
         });
-        await withState(chat, firstName, state => {
-          if (String(state.pendingMarketplaceListing?.vehicleId || "") === String(pendingListing.vehicleId)) state.pendingMarketplaceListing = null;
-          return { ok: true };
-        });
-        await sendFn(chat, "✅ АВТОМОБИЛЬ ВЫСТАВЛЕН НА ОБЩИЙ РЫНОК\\n\\n🚘 " + pendingListing.model +
-          "\\n💰 Цена: " + fmt(result.listing.asking_price) +
-          "\\n⌛ Срок: 7 дней\\n\\nДеньги не списаны. Автомобиль заблокирован от продажи и изменений до снятия объявления.", {
-          reply_markup: { inline_keyboard: [[{ text: "📋 Мои объявления", callback_data: "ag:pmarket_mine" }], [{ text: "🌐 Общий рынок", callback_data: "ag:pmarket:0" }]] }
-        });
+        if (run.result?.duplicate) {
+          if (updateContext && process.env.TELEGRAM_OUTBOX_WORKER_ENABLED === "true") return true;
+          await sendFn(chat, "↩️ Это сообщение уже обработано.", { reply_markup: { inline_keyboard: [[{ text: "📋 Мои объявления", callback_data: "ag:pmarket_mine" }]] } });
+        } else if (!run.outboxQueued) {
+          if (run.result?.ok) {
+            await sendFn(chat, "✅ АВТОМОБИЛЬ ВЫСТАВЛЕН НА ОБЩИЙ РЫНОК\\n\\n🚘 " + pendingListing.model +
+              "\\n💰 Цена: " + fmt(run.result.listing.asking_price) +
+              "\\n⌛ Срок: 7 дней\\n\\nДеньги не списаны. Автомобиль заблокирован от продажи и изменений до снятия объявления.", {
+              reply_markup: { inline_keyboard: [[{ text: "📋 Мои объявления", callback_data: "ag:pmarket_mine" }], [{ text: "🌐 Общий рынок", callback_data: "ag:pmarket:0" }]] }
+            });
+          } else if (run.result?.reason === "already_listed") {
+            await sendFn(chat, "⚠️ Этот автомобиль уже выставлен. Открой раздел «Мои объявления».", { reply_markup: { inline_keyboard: [[{ text: "📋 Мои объявления", callback_data: "ag:pmarket_mine" }]] } });
+          } else {
+            const message = run.result?.reason === "REGISTRY_NOT_READY" || run.result?.reason === "REGISTRY_OWNERSHIP_MISMATCH"
+              ? "Не удалось подтвердить глобальный номер и владельца автомобиля. Объявление не создано."
+              : run.result?.reason === "VEHICLE_NOT_OWNED" ? "Автомобиль больше не находится в твоём гараже."
+              : "Состояние выставления изменилось. Открой мои автомобили и попробуй снова.";
+            await sendFn(chat, "⚠️ " + message, { reply_markup: { inline_keyboard: [[{ text: "❌ Отмена", callback_data: "ag:pmarket_cancel_pending" }]] } });
+          }
+        }
       } catch (error) {
         console.log("PLAYER MARKETPLACE CREATE ERROR:", error?.stack || error?.message || error);
-        if (error?.code === "ALREADY_LISTED") {
-          await withState(chat, firstName, state => { state.pendingMarketplaceListing = null; return { ok: true }; });
-          await sendFn(chat, "⚠️ Этот автомобиль уже выставлен. Открой раздел «Мои объявления».", { reply_markup: { inline_keyboard: [[{ text: "📋 Мои объявления", callback_data: "ag:pmarket_mine" }]] } });
-        } else {
-          const message = error?.code === "REGISTRY_NOT_READY" || error?.code === "REGISTRY_OWNERSHIP_MISMATCH"
-            ? "Не удалось подтвердить глобальный номер и владельца автомобиля. Объявление не создано."
-            : error?.code === "VEHICLE_NOT_OWNED" ? "Автомобиль больше не находится в твоём гараже."
-            : "Не удалось создать объявление. Проверь цену и попробуй ещё раз позже.";
-          await sendFn(chat, "⚠️ " + message, { reply_markup: { inline_keyboard: [[{ text: "❌ Отмена", callback_data: "ag:pmarket_cancel_pending" }]] } });
-        }
+        if (updateContext) throw error;
+        const message = error?.code === "REGISTRY_NOT_READY" || error?.code === "REGISTRY_OWNERSHIP_MISMATCH"
+          ? "Не удалось подтвердить глобальный номер и владельца автомобиля. Объявление не создано."
+          : error?.code === "VEHICLE_NOT_OWNED" ? "Автомобиль больше не находится в твоём гараже."
+          : "Не удалось создать объявление. Проверь цену и попробуй ещё раз позже.";
+        await sendFn(chat, "⚠️ " + message, { reply_markup: { inline_keyboard: [[{ text: "❌ Отмена", callback_data: "ag:pmarket_cancel_pending" }]] } });
       }
       return true;
     }
@@ -1578,11 +1919,32 @@ async function handleText(chat,text,firstName,sendFn) {
           const r=negotiatePurchase(s,pending.carId,offer);
           if(r.ok)s.pendingPurchase={...s.pendingPurchase,...r,offer,awaitingOffer:false};
           return r;
+        }, undefined, updateContext, ({ state, result }) => {
+          const car = state?.market?.find(x => x.id === pending.carId);
+          let reply;
+          if (!car) {
+            reply = { text: "⚠️ Лот уже недоступен. Вернись на рынок.", extra: { reply_markup: { inline_keyboard: [[{ text: "🛒 Рынок", callback_data: "ag:market" }]] } } };
+          } else if (!Number.isFinite(Number(result?.offer)) || Number(result.offer) !== offer) {
+            reply = { text: "⚠️ Цена предложения не была сохранена. Повтори торг ещё раз.", extra: { reply_markup: { inline_keyboard: [[{ text: "💬 Торговаться снова", callback_data: "ag:offer:" + car.id }], [{ text: "⬅️ Осмотр", callback_data: "ag:inspect:" + car.id }]] } } };
+          } else if (result.reason === "invalid_offer" || result.reason === "too_high") {
+            reply = { text: "⚠️ Некорректная цена.\\n\\nВведи любую целую сумму больше 0 и не выше цены продавца: " + fmt(car.buyPrice), extra: { reply_markup: { inline_keyboard: [[{ text: "⬅️ Осмотр", callback_data: "ag:inspect:" + car.id }]] } } };
+          } else if (result.result === "rejected") {
+            reply = { text: "❌ ПРОДАВЕЦ ОТКАЗАЛСЯ\\n\\nТвоё предложение: " + fmt(result.offer) + "\\nЦена остаётся " + fmt(car.buyPrice) + ".", extra: { reply_markup: { inline_keyboard: [[{ text: "💬 Попробовать снова", callback_data: "ag:offer:" + car.id }], [{ text: "⬅️ Осмотр", callback_data: "ag:inspect:" + car.id }]] } } };
+          } else {
+            const temp = { pendingPurchase: result };
+            const keyboard = result.result === "counter"
+              ? [[{ text: "🤝 Принять " + fmt(result.counter), callback_data: "ag:buy:" + car.id }], [{ text: "💬 Торговаться снова", callback_data: "ag:offer:" + car.id }], [{ text: "⬅️ Осмотр", callback_data: "ag:inspect:" + car.id }]]
+              : [[{ text: "💳 Купить за " + fmt(result.finalPrice), callback_data: "ag:buy:" + car.id }], [{ text: "💬 Торговаться снова", callback_data: "ag:offer:" + car.id }], [{ text: "⬅️ Осмотр", callback_data: "ag:inspect:" + car.id }]];
+            reply = { text: purchaseOfferText(temp, car), extra: { reply_markup: { inline_keyboard: keyboard } } };
+          }
+          return [{ messageKey: "purchase-negotiation-response", payload: reply }];
         });
+        if (run?.result?.duplicate && updateContext && process.env.TELEGRAM_OUTBOX_WORKER_ENABLED === "true") return true;
         if(!run || !run.result || run.result.duplicate){
           await sendFn(chat,"⚠️ Торг уже обрабатывается или устарел. Открой «Осмотр» и попробуй ещё раз.",{reply_markup:{inline_keyboard:[[{text:"⬅️ Осмотр",callback_data:"ag:inspect:"+pending.carId}]]}});
           return true;
         }
+        if (run.outboxQueued) return true;
         const result=run.result;
         const liveState=run.state;
         const car=liveState?.market?.find(x=>x.id===pending.carId);
@@ -1609,7 +1971,7 @@ async function handleText(chat,text,firstName,sendFn) {
     }
     return false;
   }
-  await open(chat,firstName,sendFn);
+  await open(chat,firstName,sendFn,updateContext);
   return true;
 }
 
@@ -1745,13 +2107,13 @@ function parseMarketplacePrice(value) {
   return Number.isSafeInteger(amount) && amount > 0 && amount <= 1000000000000 ? amount : null;
 }
 
-async function handleCallback(chat,data,firstName,sendFn,answerFn,callbackId) {
+async function handleCallback(chat,data,firstName,sendFn,answerFn,callbackId,updateContext) {
   if(!String(data).startsWith("ag:")) return false;
   const [_,action,id,extra]=String(data).split(":");
-  if(action==="pmarket") return marketplaceBrowseScreen(chat, Math.max(0, Number(id)||0), sendFn);
-  if(action==="pmarket_view") return marketplaceDetailScreen(chat, id, sendFn, Math.max(0, Number(extra)||0));
-  if(action==="pmarket_mine") return marketplaceMineScreen(chat, sendFn);
-  if(action==="pmarket_sell") return marketplaceSellScreen(chat, firstName, sendFn);
+  if(action==="pmarket") return renderWithUpdateOutbox(chat,updateContext,sendFn,send=>marketplaceBrowseScreen(chat,Math.max(0,Number(id)||0),send),"marketplace-browse");
+  if(action==="pmarket_view") return renderWithUpdateOutbox(chat,updateContext,sendFn,send=>marketplaceDetailScreen(chat,id,send,Math.max(0,Number(extra)||0)),"marketplace-detail");
+  if(action==="pmarket_mine") return renderWithUpdateOutbox(chat,updateContext,sendFn,send=>marketplaceMineScreen(chat,send),"marketplace-mine");
+  if(action==="pmarket_sell") return renderWithUpdateOutbox(chat,updateContext,sendFn,send=>marketplaceSellScreen(chat,firstName,send),"marketplace-sell");
   if(action==="pmarket_vehicle") {
     const selected = await withState(chat, firstName, state => {
       const car = (Array.isArray(state.garage) ? state.garage : []).find(item => String(item.id) === String(id));
@@ -1759,87 +2121,155 @@ async function handleCallback(chat,data,firstName,sendFn,answerFn,callbackId) {
       if (car.marketplaceListingId) return { ok: false, reason: "listed" };
       state.pendingMarketplaceListing = { vehicleId: String(car.id), model: String(car.model || "Автомобиль") };
       return { ok: true, model: String(car.model || "Автомобиль") };
-    }, callbackId);
+    }, callbackId, updateContext, ({ result }) => {
+      const ok = Boolean(result?.ok);
+      const text = ok
+        ? "💰 УКАЖИ ЦЕНУ\\n\\nАвтомобиль: " + result.model + "\\nСрок размещения: 7 дней.\\n\\nОтправь одним сообщением цену в рублях, только цифры. Например: 850000.\\nДеньги сейчас не списываются."
+        : result?.reason === "listed" ? "🔒 Эта машина уже выставлена на общий рынок."
+        : "⚠️ Автомобиль не найден в твоём гараже.";
+      const keyboard = ok
+        ? [[{ text: "❌ Отмена", callback_data: "ag:pmarket_cancel_pending" }]]
+        : [[{ text: "🚘 Мои автомобили", callback_data: "ag:pmarket_sell" }]];
+      return [{ messageKey: "marketplace-price-prompt", payload: { text, extra: { reply_markup: { inline_keyboard: keyboard } } } }];
+    });
     if (selected.result?.duplicate) {
+      if (updateContext && process.env.TELEGRAM_OUTBOX_WORKER_ENABLED === "true") return true;
       await sendFn(chat, "↩️ Этот выбор уже обработан. Открой выставление автомобиля ещё раз.", { reply_markup: { inline_keyboard: [[{ text: "🚘 Выставить автомобиль", callback_data: "ag:pmarket_sell" }]] } });
       return true;
     }
+    if (selected.outboxQueued) return true;
     if (!selected.result?.ok) {
       await sendFn(chat, selected.result?.reason === "listed" ? "🔒 Эта машина уже выставлена на общий рынок." : "⚠️ Автомобиль не найден в твоём гараже.", { reply_markup: { inline_keyboard: [[{ text: "🚘 Мои автомобили", callback_data: "ag:pmarket_sell" }]] } });
       return true;
     }
-    await sendFn(chat, "💰 УКАЖИ ЦЕНУ\\n\\nАвтомобиль: " + selected.result.model + "\\nСрок размещения: 7 дней.\\n\\nОтправь одним сообщением цену в рублях, только цифры. Например: 850000.\\nДеньги сейчас не списываются.", { reply_markup: { inline_keyboard: [[{ text: "❌ Отмена", callback_data: "ag:pmarket_cancel_pending" }]] } });
-    return true;
-  }
-  if(action==="pmarket_cancel_pending") {
-    const run = await withState(chat, firstName, state => { state.pendingMarketplaceListing = null; return { ok: true }; }, callbackId);
-    await sendFn(chat, run.result?.duplicate ? "↩️ Действие уже обработано." : "Выставление отменено.", { reply_markup: { inline_keyboard: [[{ text: "🌐 Общий рынок", callback_data: "ag:pmarket:0" }], [{ text: "⬅️ Меню", callback_data: "ag:home" }]] } });
-    return true;
-  }
-  if(action==="pmarket_cancel") {
-    try {
-      const p = db();
-      if (!p) throw new Error("DATABASE_UNAVAILABLE");
-      await cancelMarketplaceListing(await p, { sellerChatId: String(chat), listingId: id });
-      await sendFn(chat, "✅ ОБЪЯВЛЕНИЕ СНЯТО\\n\\nАвтомобиль снова доступен в твоём гараже для других операций.", { reply_markup: { inline_keyboard: [[{ text: "📋 Мои объявления", callback_data: "ag:pmarket_mine" }], [{ text: "🌐 Общий рынок", callback_data: "ag:pmarket:0" }]] } });
-    } catch (error) {
-      const message = error?.code === "NOT_SELLER" ? "Это объявление принадлежит другому игроку." :
-        error?.code === "LISTING_NOT_ACTIVE" ? "Это объявление уже не активно." :
-        error?.code === "LISTING_NOT_FOUND" ? "Объявление не найдено." : "Не удалось снять объявление. Попробуй позже.";
-      await sendFn(chat, "⚠️ " + message, { reply_markup: { inline_keyboard: [[{ text: "📋 Мои объявления", callback_data: "ag:pmarket_mine" }]] } });
+    if (!selected.outboxQueued) {
+      await sendFn(chat, "💰 УКАЖИ ЦЕНУ\\n\\nАвтомобиль: " + selected.result.model + "\\nСрок размещения: 7 дней.\\n\\nОтправь одним сообщением цену в рублях, только цифры. Например: 850000.\\nДеньги сейчас не списываются.", { reply_markup: { inline_keyboard: [[{ text: "❌ Отмена", callback_data: "ag:pmarket_cancel_pending" }]] } });
     }
     return true;
   }
-  if(action==="duel"){ 
-    const duel=await getOpenStreetDuel(),state=await load(chat,firstName);
-    const shown=duel||await getStreetDuelForPlayer(chat);
-    await screen(sendFn,chat,state,streetDuelText(shown,chat),streetDuelKeyboard(shown,chat,state));return true;
-  }
-  if(action==="duel_ai"){
-    await sendFn(chat,"⚠️ Дуэли с ИИ отключены. В AUTOFLIP соперниками могут быть только реальные игроки.",{
-      reply_markup:{inline_keyboard:[[{text:"🏁 Открыть уличные дуэли",callback_data:"ag:duel"}],[{text:"⬅️ Главное меню",callback_data:"ag:home"}]]}
-    });
+  if(action==="pmarket_cancel_pending") {
+    const run = await withState(chat, firstName, state => {
+      const hadPending = Boolean(state.pendingMarketplaceListing?.vehicleId);
+      state.pendingMarketplaceListing = null;
+      return { ok: true, hadPending };
+    }, callbackId, updateContext, ({ result }) => [{
+      messageKey: "marketplace-cancel-confirmation",
+      payload: {
+        text: result?.hadPending ? "Выставление отменено." : "Активное выставление не найдено.",
+        extra: { reply_markup: { inline_keyboard: [[{ text: "🌐 Общий рынок", callback_data: "ag:pmarket:0" }], [{ text: "⬅️ Меню", callback_data: "ag:home" }]] } }
+      }
+    }]);
+    if (run.result?.duplicate && updateContext && process.env.TELEGRAM_OUTBOX_WORKER_ENABLED === "true") return true;
+    if (!run.outboxQueued) {
+      await sendFn(chat, run.result?.duplicate ? "↩️ Действие уже обработано." : (run.result?.hadPending ? "Выставление отменено." : "Активное выставление не найдено."), {
+        reply_markup: { inline_keyboard: [[{ text: "🌐 Общий рынок", callback_data: "ag:pmarket:0" }], [{ text: "⬅️ Меню", callback_data: "ag:home" }]] }
+      });
+    }
     return true;
   }
+  if(action==="pmarket_cancel") {
+    const run = await withState(chat, firstName, async (state, client) => {
+      try {
+        const cancelled = await cancelMarketplaceListingInTransaction(client, state, {
+          sellerChatId: String(chat),
+          listingId: id
+        });
+        return { ok: true, cancelled };
+      } catch (error) {
+        if (["NOT_SELLER", "LISTING_NOT_ACTIVE", "LISTING_NOT_FOUND", "LISTING_STATE_MISMATCH", "INVALID_LISTING_ID"].includes(error?.code)) {
+          return { ok: false, reason: error.code };
+        }
+        throw error;
+      }
+    }, callbackId, updateContext, ({ result }) => {
+      const success = Boolean(result?.ok);
+      const message = success ? "✅ ОБЪЯВЛЕНИЕ СНЯТО\\n\\nАвтомобиль снова доступен в твоём гараже для других операций." :
+        result?.reason === "NOT_SELLER" ? "⚠️ Это объявление принадлежит другому игроку." :
+        result?.reason === "LISTING_NOT_ACTIVE" ? "⚠️ Это объявление уже не активно." :
+        result?.reason === "LISTING_NOT_FOUND" ? "⚠️ Объявление не найдено." :
+        "⚠️ Не удалось снять объявление. Попробуй позже.";
+      const keyboard = success
+        ? [[{ text: "📋 Мои объявления", callback_data: "ag:pmarket_mine" }], [{ text: "🌐 Общий рынок", callback_data: "ag:pmarket:0" }]]
+        : [[{ text: "📋 Мои объявления", callback_data: "ag:pmarket_mine" }]];
+      return [{ messageKey: "marketplace-listing-cancel-result", payload: { text: message, extra: { reply_markup: { inline_keyboard: keyboard } } } }];
+    });
+    if (run.result?.duplicate && updateContext && process.env.TELEGRAM_OUTBOX_WORKER_ENABLED === "true") return true;
+    if (!run.outboxQueued) {
+      const success = Boolean(run.result?.ok);
+      const message = success ? "✅ ОБЪЯВЛЕНИЕ СНЯТО\\n\\nАвтомобиль снова доступен в твоём гараже для других операций." :
+        run.result?.reason === "NOT_SELLER" ? "⚠️ Это объявление принадлежит другому игроку." :
+        run.result?.reason === "LISTING_NOT_ACTIVE" ? "⚠️ Это объявление уже не активно." :
+        run.result?.reason === "LISTING_NOT_FOUND" ? "⚠️ Объявление не найдено." :
+        "⚠️ Не удалось снять объявление. Попробуй позже.";
+      const keyboard = success
+        ? [[{ text: "📋 Мои объявления", callback_data: "ag:pmarket_mine" }], [{ text: "🌐 Общий рынок", callback_data: "ag:pmarket:0" }]]
+        : [[{ text: "📋 Мои объявления", callback_data: "ag:pmarket_mine" }]];
+      await sendFn(chat, message, { reply_markup: { inline_keyboard: keyboard } });
+    }
+    return true;
+  }
+  if(action==="duel"){
+    return renderWithUpdateOutbox(chat,updateContext,sendFn,async send=>{
+      const duel=await getOpenStreetDuel(),state=await load(chat,firstName);
+      const shown=duel||await getStreetDuelForPlayer(chat);
+      await screen(send,chat,state,streetDuelText(shown,chat),streetDuelKeyboard(shown,chat,state));
+      return true;
+    },"street-duel-screen");
+  }
+  if(action==="duel_ai"){
+    return renderWithUpdateOutbox(chat,updateContext,sendFn,send=>send(chat,"⚠️ Дуэли с ИИ отключены. В AUTOFLIP соперниками могут быть только реальные игроки.",{
+      reply_markup:{inline_keyboard:[[{text:"🏁 Открыть уличные дуэли",callback_data:"ag:duel"}],[{text:"⬅️ Главное меню",callback_data:"ag:home"}]]}
+    }),"street-duel-ai-disabled");
+  }
   if(action==="duel_create"){
-    const result=await createStreetDuel(chat,firstName,id,callbackId),duel=result.duel||await getOpenStreetDuel(),state=await load(chat,firstName);
+    const result=await createStreetDuel(chat,firstName,id,callbackId,updateContext);
+    if(result.outboxQueued||(updateContext&&result.duplicate))return true;
+    const duel=result.duel||await getOpenStreetDuel(),state=await load(chat,firstName);
     const messages={exists:"Уже есть открытый вызов. Дождись его завершения.",duplicate:"Этот вызов уже был обработан. Открой раздел дуэлей ещё раз.",no_profile:"Сначала открой игру командой /start.",car:"Эта машина уже не в гараже.",money:"Для вызова нужно 50 000 ₽."};
     await sendFn(chat,result.ok?"🏁 Вызов создан! 50 000 ₽ списаны и зарезервированы.":"⚠️ "+(messages[result.reason]||"Не удалось создать вызов."),{reply_markup:streetDuelKeyboard(duel,chat,state)});return true;
   }
   if(action==="duel_cancel"){
-    const result=await cancelStreetDuel(chat,id),state=await load(chat,firstName);
+    const result=await cancelStreetDuel(chat,id,updateContext);
+    if(result.outboxQueued||(updateContext&&result.duplicate))return true;
+    const state=await load(chat,firstName);
     const duel=result.duel||await getOpenStreetDuel()||await getStreetDuelForPlayer(chat);
-    const message=result.ok?"✅ Вызов отменён. Ставка 50 000 ₽ возвращена.":(result.reason==="owner"?"⚠️ Отменить вызов может только его создатель.":"⚠️ Этот вызов уже закрыт.");
+    const message=result.ok?"✅ Вызов отменён. Ставка 50 000 ₽ возвращена.":(result.reason==="owner"?"⚠️ Отменить вызов может только его создатель.":(result.reason==="duplicate"?"↩️ Это действие уже обработано.":"⚠️ Этот вызов уже закрыт."));
     await sendFn(chat,message,{reply_markup:streetDuelKeyboard(duel,chat,state)});return true;
   }
   if(action==="duel_join"){
-    const result=await joinStreetDuel(chat,firstName,id),state=await load(chat,firstName);
+    const result=await joinStreetDuel(chat,firstName,id,updateContext);
+    if(result.outboxQueued||(updateContext&&result.duplicate))return true;
+    const state=await load(chat,firstName);
     const duel=result.duel||await getOpenStreetDuel()||await getStreetDuelForPlayer(chat);
     const messages={closed:"Этот вызов уже завершён.",self:"Нельзя принять собственный вызов.",no_profile:"Сначала открой игру командой /start.",no_car:"В гараже нет автомобиля для гонки.",money:"Недостаточно денег для ставки 50 000 ₽."};
     await screen(sendFn,chat,state,result.ok?streetDuelText(result.duel,chat):"⚠️ "+(messages[result.reason]||"Не удалось принять вызов."),streetDuelKeyboard(duel,chat,state));return true;
   }
   if(action==="battle"||action==="battle_results"){
-    const battle=action==="battle_results"?await containerBattleForPlayer(chat):await getContainerBattle();
-    await sendFn(chat,battleText(battle,chat),{reply_markup:battleKeyboard(battle,chat)});
-    return true;
+    return renderWithUpdateOutbox(chat,updateContext,sendFn,send=>Promise.resolve().then(async()=>{
+      const battle=action==="battle_results"?await containerBattleForPlayer(chat):await getContainerBattle();
+      return send(chat,battleText(battle,chat),{reply_markup:battleKeyboard(battle,chat)});
+    }),"container-battle-screen");
   }
   if(action==="battle_create"){
-    const result=await createContainerBattle(chat,firstName,callbackId);
+    const result=await createContainerBattle(chat,firstName,callbackId,updateContext);
+    if(result.outboxQueued||(updateContext&&result.duplicate))return true;
     const battle=result.battle||await getContainerBattle();
     await sendFn(chat,result.ok?"✅ Комната создана. Приглашай других игроков!": "⚠️ Уже есть открытая комната. Можно присоединиться к ней.",{reply_markup:battleKeyboard(battle,chat)});
     return true;
   }
   if(action==="battle_join"){
-    const result=await joinContainerBattle(chat,firstName,id);
+    const result=await joinContainerBattle(chat,firstName,id,updateContext);
+    if(result.outboxQueued||(updateContext&&result.duplicate))return true;
     const battle=result.battle||await getContainerBattle();
     const messages={closed:"Комната уже закрыта.",joined:"Ты уже участник этой комнаты.",full:"В комнате уже 10 участников.",other_room:"Ты уже записан в другую открытую битву.",no_profile:"Сначала открой игру командой /start.",money:"Недостаточно денег для взноса."};
     await sendFn(chat,result.ok?"⚔️ Ты вступил в битву! Взнос 100 000 ₽ списан.": "⚠️ "+(messages[result.reason]||"Не удалось вступить."),{reply_markup:battleKeyboard(battle,chat)});
     return true;
   }
   if(action==="battle_start"){
-    const result=await startContainerBattle(chat,id);
+    const result=await startContainerBattle(chat,id,updateContext);
+    if(result.outboxQueued||(updateContext&&result.duplicate))return true;
     if(!result.ok){
-      const msg={closed:"Комната уже закрыта.",owner:"Начать битву может только создатель комнаты.",few:"Нужно минимум 2 участника."};
+      const msg={closed:"Комната уже закрыта.",owner:"Начать битву может только создатель комнаты.",few:"Нужно минимум 2 участника.",no_profile:"Не удалось найти профиль одного из участников."};
       const battle=await getContainerBattle();
       await sendFn(chat,"⚠️ "+(msg[result.reason]||"Не удалось начать битву."),{reply_markup:battleKeyboard(battle,chat)});
       return true;
@@ -1849,26 +2279,30 @@ async function handleCallback(chat,data,firstName,sendFn,answerFn,callbackId) {
   }
 
   try { await answerFn?.(); } catch {}
-  if(action==="home"){await open(chat,firstName,sendFn);return true;}
+  if(action==="home"){await open(chat,firstName,sendFn,updateContext);return true;}
   if(action==="championship"){
-    try {
-      const text=await streetDuelChampionshipText(chat);
-      await sendFn(chat,text,{reply_markup:menu()});
-    } catch(e) {
-      console.log("CHAMPIONSHIP ERROR:",e?.stack||e?.message||e);
-      await sendFn(chat,"⚠️ Не удалось загрузить чемпионат. Попробуй ещё раз.",{reply_markup:menu()});
-    }
-    return true;
+    return renderWithUpdateOutbox(chat,updateContext,sendFn,async send=>{
+      try {
+        const text=await streetDuelChampionshipText(chat);
+        await send(chat,text,{reply_markup:menu()});
+      } catch(e) {
+        console.log("CHAMPIONSHIP ERROR:",e?.stack||e?.message||e);
+        await send(chat,"⚠️ Не удалось загрузить чемпионат. Попробуй ещё раз.",{reply_markup:menu()});
+      }
+      return true;
+    },"championship-screen");
   }
   if(action==="leaderboard"){
-    try {
-      const text=await leaderboardText(chat);
-      await sendFn(chat,text,{reply_markup:menu()});
-    } catch(e) {
-      console.log("LEADERBOARD ERROR:",e?.stack||e?.message||e);
-      await sendFn(chat,"⚠️ Не удалось загрузить рейтинг. Попробуй ещё раз.",{reply_markup:menu()});
-    }
-    return true;
+    return renderWithUpdateOutbox(chat,updateContext,sendFn,async send=>{
+      try {
+        const text=await leaderboardText(chat);
+        await send(chat,text,{reply_markup:menu()});
+      } catch(e) {
+        console.log("LEADERBOARD ERROR:",e?.stack||e?.message||e);
+        await send(chat,"⚠️ Не удалось загрузить рейтинг. Попробуй ещё раз.",{reply_markup:menu()});
+      }
+      return true;
+    },"leaderboard-screen");
   }
   const run=await withState(chat,firstName,state=>{
     const advancesTurn = new Set(["refresh","diagnose","diagnose_deep","offer","buy","repair","prep","sell","negotiate","reject","accept","plate_refresh","platebuy","platesell","pmrefresh","pmbuy","borrow","repay","rollback","crate_open","part_sell"]).has(action);
@@ -2346,13 +2780,57 @@ async function handleCallback(chat,data,firstName,sendFn,answerFn,callbackId) {
     }
     if(action==="stats")return {text:statsText(state),markup:menu()};
     return {text:mainText(state),markup:menu()};
-  }, callbackId);
+  }, callbackId, updateContext, ({ state, result }) => {
+    const body = String(result?.text || "");
+    if (!body.trim()) return [];
+    const markup = result.markup || menu();
+    const photoEntries = carPhotoEntriesFromText(body);
+    if (photoEntries.length > 1) {
+      const messages = photoEntries.map((item, index) => ({
+        messageKey: "game-callback-photo-" + (index + 1),
+        payload: {
+          text: "🚘 " + item.car.name + " · " + item.car.year,
+          extra: { photo_url: item.url }
+        }
+      }));
+      messages.push({
+        messageKey: "game-callback-screen-text",
+        payload: { text: body, extra: { reply_markup: markup } }
+      });
+      return messages;
+    }
+    const photo = photoEntries[0]?.url || carPhotoFromState(state, body);
+    if (photo) {
+      if (body.length <= 1024) {
+        return [{
+          messageKey: "game-callback-screen-photo",
+          payload: { text: body, extra: { photo_url: photo, reply_markup: markup } }
+        }];
+      }
+      return [
+        {
+          messageKey: "game-callback-photo",
+          payload: { text: "🚘 Фото автомобиля", extra: { photo_url: photo } }
+        },
+        {
+          messageKey: "game-callback-screen-text",
+          payload: { text: body, extra: { reply_markup: markup } }
+        }
+      ];
+    }
+    return [{
+      messageKey: "game-callback-screen",
+      payload: { text: body, extra: { reply_markup: markup } }
+    }];
+  });
   if(run.result?.duplicate) {
+    if (updateContext && process.env.TELEGRAM_OUTBOX_WORKER_ENABLED === "true") return true;
     await screen(sendFn,chat,run.state,"↩️ Это действие уже было обработано.\n\nСостояние игры не изменилось.",menu());
     return true;
   }
+  if (run.outboxQueued) return true;
   await screen(sendFn,chat,run.state,run.result.text,run.result.markup);
   return true;
 }
 
-module.exports={init,load,save,open,handleText,handleCallback,leaderboardText,isMarketplaceListingActionBlocked,parseMarketplacePrice,CATALOG,CAR_PHOTOS,BUYER_TYPES,newState,refreshMarket,createListing,createUniqueVehiclePlate,ensureVehiclePlates,addTx,scoreListing,bestDeal,recommendation,addProgress,updateContracts,buyerOffer,buyerOfferDetails,buyerProfile,negotiation,dealRisk,runDiagnostic,vehicleCost,purchaseListing,repairVehicle,prepareVehicle,buyPlate,sellPlate,acceptPendingSale,parsePurchaseOfferInput,negotiatePurchase,streetDuelPower,STREET_DUEL_STAKE};
+module.exports={init,load,save,open,enqueueUpdateMessages,handleText,handleCallback,leaderboardText,isMarketplaceListingActionBlocked,parseMarketplacePrice,CATALOG,CAR_PHOTOS,BUYER_TYPES,newState,refreshMarket,createListing,createUniqueVehiclePlate,ensureVehiclePlates,addTx,scoreListing,bestDeal,recommendation,addProgress,updateContracts,buyerOffer,buyerOfferDetails,buyerProfile,negotiation,dealRisk,runDiagnostic,vehicleCost,purchaseListing,repairVehicle,prepareVehicle,buyPlate,sellPlate,acceptPendingSale,parsePurchaseOfferInput,negotiatePurchase,streetDuelPower,STREET_DUEL_STAKE};
