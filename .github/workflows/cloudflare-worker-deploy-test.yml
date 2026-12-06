@@ -1,6 +1,11 @@
-name: Cloudflare Worker Deploy (test only, manual)
+name: Cloudflare Worker Deploy (test only)
 
 on:
+  push:
+    branches:
+      - feature/autoflip-cloudflare-webhook
+    paths:
+      - .github/workflows/cloudflare-worker-deploy-test.yml
   workflow_dispatch:
     inputs:
       confirm:
@@ -20,7 +25,7 @@ jobs:
     name: Deploy test Worker
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    if: github.ref == 'refs/heads/feature/autoflip-cloudflare-webhook' && inputs.confirm == 'DEPLOY-TEST'
+    if: github.ref == 'refs/heads/feature/autoflip-cloudflare-webhook' && (github.event_name == 'push' || inputs.confirm == 'DEPLOY-TEST')
     defaults:
       run:
         working-directory: cloudflare/autoflip-telegram-worker
